@@ -147,7 +147,7 @@ inline void executeFp8(char transa, char transb, unsigned int m, unsigned int n,
     }
 }
 
-// float C of the fp16 and bf16 GEMMs (T16 is SofieFp16 or SofieBf16): decode
+// float C of the fp16, bf16 and dlf16 GEMMs: decode
 // A and B, then C = epilogue(alpha * op(A) * op(B) + beta * C + bias) with the
 // sum, the scale and the epilogue in float. C holds the input of the beta term
 // and the result; bias (one value per row of C) may be null when the epilogue
@@ -183,8 +183,8 @@ inline void executeFp16OrBf16(char transa, char transb, unsigned int m,
     }
 }
 
-// the same with C and the bias in T16: the float result is rounded to nearest
-// even only at the end
+// the same with C and the bias in T16: round to the output format only at the
+// end
 template <typename T16>
 inline void executeFp16OrBf16(char transa, char transb, unsigned int m,
                               unsigned int n, unsigned int k, float alpha,

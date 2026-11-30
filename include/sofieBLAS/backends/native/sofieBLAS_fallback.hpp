@@ -93,9 +93,9 @@ public:
                                 C, strideC, batchCount, params);
   }
 
-  // fp16 or bf16 A and B, a float or 16-bit C; params may carry a beta, for
-  // which the epilogue reads C (or params.inputC) before writing it. bf16 goes
-  // straight to the native GEMM: the vendor float sum reused here is fp16 only
+  // fp16, bf16 or dlf16 A and B, a float or 16-bit C; params may carry beta,
+  // for which the epilogue reads C (or params.inputC) before writing it.
+  // bf16 and dlf16 go straight to the native GEMM.
   template <typename TSafe, typename THalf, typename TOut, typename TBias>
   void fp16([[maybe_unused]] TSafe &&safeVendor, char transa, char transb,
             unsigned int m, unsigned int n, unsigned int k, const THalf *A,

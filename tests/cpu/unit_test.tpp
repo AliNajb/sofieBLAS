@@ -344,6 +344,80 @@ static void runCpuTests() {
   }
 }
 
+static void runCpuDlf16Tests() {
+  std::cout << "\n=== CPU dlf16 tests ===\n";
+  using Dlf16 = SofieDlf16;
+  auto checkBits = [](float value, std::uint16_t expected) {
+    const auto actual = sofieblas::dlf16::encode(value);
+    if (actual != expected) {
+      std::cerr << "  FAIL [dlf16 encode] expected 0x" << std::hex << expected
+                << ", got 0x" << actual << std::dec << "\n";
+      ++gFailures;
+    }
+  };
+  checkBits(0.f, 0x0000);
+  checkBits(-0.f, 0x0000);
+  checkBits(1.f, 0x3e00);
+  checkBits(-1.f, 0xbe00);
+  checkBits(1.f + 0x1p-10f, 0x3e01); // halfway rounds up in magnitude
+  checkBits(-1.f - 0x1p-10f, 0xbe01);
+  checkBits(0x1p-31f, 0x0001); // 0x0000 is reserved for zero
+  checkBits(0x1p-32f, 0x0000);
+  checkBits(sofieblas::dlf16::fromBits(0x2f804000u), 0x0001);
+  checkBits(std::numeric_limits<float>::infinity(), 0x7fff);
+  checkBits(-std::numeric_limits<float>::infinity(), 0x7fff);
+  checkBits(std::numeric_limits<float>::quiet_NaN(), 0x7fff);
+
+  for (unsigned raw = 0; raw <= 0xffff; ++raw) {
+    const unsigned magnitude = raw & 0x7fff;
+    if (magnitude == 0 || magnitude == 0x7fff)
+      continue;
+    if (sofieblas::dlf16::encode(sofieblas::dlf16::decode(raw)) != raw) {
+      std::cerr << "  FAIL [dlf16 roundtrip] bits 0x" << std::hex << raw
+                << std::dec << "\n";
+      ++gFailures;
+      break;
+    }
+  }
+
+  alpaka::PlatformCpu platform{};
+  auto dev = alpaka::getDevByIdx(platform, 0u);
+  alpaka::Queue<alpaka::DevCpu, alpaka::Blocking> queue{dev};
+  sofieBLAS<alpaka::TagCpuSerial> blas(queue);
+  static_assert(sizeof(typename decltype(blas)::Dlf16Type) == 2);
+  const Dlf16 a[] = {Dlf16{1.f}, Dlf16{2.f}, Dlf16{3.f}, Dlf16{4.f}};
+  const Dlf16 b[] = {Dlf16{5.f}, Dlf16{6.f}, Dlf16{7.f}, Dlf16{8.f}};
+  const float bias[] = {0.5f, -0.5f};
+  const Dlf16 biasD[] = {Dlf16{0.5f}, Dlf16{-0.5f}};
+  const float input[] = {1.f, 1.f, 1.f, 1.f};
+  const Dlf16 inputD[] = {Dlf16{1.f}, Dlf16{1.f}, Dlf16{1.f}, Dlf16{1.f}};
+  const float expected[] = {24.f, 34.f, 32.f, 46.f};
+  float out[4] = {};
+  blas.matmulDlf16Fp32('N', 'N', 2, 2, 2, 1.f, a, b, 0.5f, bias,
+                       input, out, Epilogue::ReluBias);
+  checkClose(out, expected, 4, "cpu::matmulDlf16Fp32 separate C", 0.f, 0.f);
+  Dlf16 outD[4] = {};
+  blas.matmulDlf16Dlf16('N', 'N', 2, 2, 2, 1.f, a, b, 0.5f, biasD,
+                        inputD, outD, Epilogue::ReluBias);
+  float decoded[4];
+  for (int i = 0; i < 4; ++i)
+    decoded[i] = static_cast<float>(outD[i]);
+  checkClose(decoded, expected, 4, "cpu::matmulDlf16Dlf16 separate C", 0.f,
+             0.f);
+
+  const Dlf16 batchesB[] = {Dlf16{5.f}, Dlf16{6.f}, Dlf16{7.f}, Dlf16{8.f},
+                            Dlf16{1.f}, Dlf16{0.f}, Dlf16{0.f}, Dlf16{1.f}};
+  float batchedOut[8] = {};
+  blas.matmulDlf16Fp32StridedBatched('N', 'N', 2, 2, 2, 1.f, a, 0,
+                                      batchesB, 4, 0.f,
+                                      static_cast<const float *>(nullptr),
+                                      batchedOut, 4, 2);
+  const float expectedBatched[] = {23.f, 34.f, 31.f, 46.f,
+                                   1.f, 2.f, 3.f, 4.f};
+  checkClose(batchedOut, expectedBatched, 8,
+             "cpu::matmulDlf16Fp32StridedBatched", 0.f, 0.f);
+}
+
 // int8-output, per-row alpha, strided-batched and fp8 GEMMs
 static void runCpuQuantizedTests() {
   std::cout << "\n=== CPU quantized tests ===\n";

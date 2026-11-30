@@ -8,6 +8,7 @@
 #include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -433,6 +434,7 @@ int main() {
   runCpuQuantizedTests();
   runCpuFp16Tests();
   runCpuBf16Tests();
+  runCpuDlf16Tests();
 #endif
 #ifdef ALPAKA_ACC_GPU_CUDA_ENABLED
   runGpuTests<alpaka::TagGpuCudaRt>();

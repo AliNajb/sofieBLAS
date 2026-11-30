@@ -1186,6 +1186,55 @@ runGpuLowPrecisionTests(BlasOptions options = {.quantization = true}) {
     }
   }
 
+  // ---- IBM DLFloat16: native fallback on CUDA and HIP ----
+  {
+    using Dlf16 = typename sofieBLAS<TTag>::Dlf16Type;
+    static_assert(sizeof(Dlf16) == 2);
+    const std::vector<Dlf16> a = {Dlf16{1.f}, Dlf16{2.f}, Dlf16{3.f},
+                                  Dlf16{4.f}};
+    const std::vector<Dlf16> b = {Dlf16{5.f}, Dlf16{6.f}, Dlf16{7.f},
+                                  Dlf16{8.f}};
+    const std::vector<float> bias = {0.5f, -0.5f};
+    const std::vector<Dlf16> biasD = {Dlf16{0.5f}, Dlf16{-0.5f}};
+    auto dA = upload(a);
+    auto dB = upload(b);
+    auto dBias = upload(bias);
+    auto dBiasD = upload(biasD);
+    auto dIn = upload(std::vector<float>(4, 1.f));
+    auto dOut = upload(std::vector<float>(4, 0.f));
+    blas.matmulDlf16Fp32('N', 'N', 2, 2, 2, 1.f, dA, dB, 0.5f, dBias,
+                         dIn, dOut, Epilogue::ReluBias);
+    const float expected[] = {24.f, 34.f, 32.f, 46.f};
+    checkClose(download(dOut, 4).data(), expected, 4,
+               "matmulDlf16Fp32 separate C", 0.f, 0.f);
+
+    auto dInD = upload(std::vector<Dlf16>(4, Dlf16{1.f}));
+    auto dOutD = upload(std::vector<Dlf16>(4, Dlf16{0.f}));
+    blas.matmulDlf16Dlf16('N', 'N', 2, 2, 2, 1.f, dA, dB, 0.5f, dBiasD,
+                          dInD, dOutD, Epilogue::ReluBias);
+    const auto encoded = download(dOutD, 4);
+    float decoded[4];
+    for (int i = 0; i < 4; ++i)
+      decoded[i] = static_cast<float>(encoded[i]);
+    checkClose(decoded, expected, 4, "matmulDlf16Dlf16 separate C", 0.f,
+               0.f);
+
+    const std::vector<Dlf16> batchesB = {
+        Dlf16{5.f}, Dlf16{6.f}, Dlf16{7.f}, Dlf16{8.f},
+        Dlf16{1.f}, Dlf16{0.f}, Dlf16{0.f}, Dlf16{1.f}};
+    auto dBatchesB = upload(batchesB);
+    auto dBatchedOut = upload(std::vector<float>(8, 0.f));
+    blas.matmulDlf16Fp32StridedBatched(
+        'N', 'N', 2, 2, 2, 1.f, alpaka::getPtrNative(dA), 0,
+        alpaka::getPtrNative(dBatchesB), 4, 0.f,
+        static_cast<const float *>(nullptr), alpaka::getPtrNative(dBatchedOut),
+        4, 2);
+    const float expectedBatched[] = {23.f, 34.f, 31.f, 46.f,
+                                     1.f, 2.f, 3.f, 4.f};
+    checkClose(download(dBatchedOut, 8).data(), expectedBatched, 8,
+               "matmulDlf16Fp32StridedBatched", 0.f, 0.f);
+  }
+
   // ---- int8 output: float alpha, float bias, epilogue ----
   {
     // alpha = 1/3 never lands a whole-number sum on x.5, which keeps clear of

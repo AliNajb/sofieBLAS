@@ -7,6 +7,7 @@
 #ifdef ALPAKA_ACC_CPU_B_SEQ_T_SEQ_ENABLED
 
 #include "sofieBLAS/core.hpp"
+#include "sofieBLAS/dlf16.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -152,12 +153,17 @@ inline SofieFp16 floatToFp16(float value) {
 // the conversions of the 16-bit float types, picked by type
 inline float toFloat(SofieFp16 encoded) { return fp16ToFloat(encoded); }
 inline float toFloat(SofieBf16 encoded) { return bf16ToFloat(encoded); }
+inline float toFloat(SofieDlf16 encoded) { return static_cast<float>(encoded); }
 
 template <typename T16> T16 fromFloat(float value) {
   if constexpr (std::is_same_v<T16, SofieFp16>)
     return floatToFp16(value);
-  else
+  else if constexpr (std::is_same_v<T16, SofieBf16>)
     return floatToBf16(value);
+  else {
+    static_assert(std::is_same_v<T16, SofieDlf16>);
+    return SofieDlf16{value};
+  }
 }
 
 inline void checkLeadingDims(char transa, char transb, unsigned int m,

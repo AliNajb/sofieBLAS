@@ -362,6 +362,27 @@ protected:
                   batchCount, params);
   }
 
+  // DLFloat16 has no cuBLASLt or hipBLASLt type, so always use the native
+  // fallback and round once when writing a DLFloat16 result.
+  template <typename TOut>
+  void executeDlf16(char transa, char transb, unsigned int m, unsigned int n,
+                    unsigned int k, float alpha, const SofieDlf16 *A,
+                    long long strideA, const SofieDlf16 *B, long long strideB,
+                    float beta, const TOut *bias, const TOut *inputC, TOut *C,
+                    long long strideC, int batchCount, Epilogue epilogue) {
+    if (batchCount < 1)
+      throw std::invalid_argument("sofieBLAS: batchCount must be positive.");
+    if (usesBias(toApiEpilogue(epilogue)) && !bias)
+      throw std::invalid_argument("sofieBLAS: bias epilogue without a bias.");
+    auto params = Fallback::epilogueParams(epilogue, alpha, nullptr, nullptr,
+                                           nullptr, nullptr, bias);
+    params.beta = beta;
+    params.inputC = inputC;
+    fallback.fp16(safeVendor(), transa, transb, m, n, k, A, strideA, B, strideB,
+                  C, batchCount == 1 ? static_cast<long long>(m) * n : strideC,
+                  batchCount, params);
+  }
+
   void enableQuantization(bool forceNative, bool forceVendor) {
     if (forceNative && forceVendor)
       throw std::invalid_argument("sofieBLAS: BlasOptions::forceNative and "
