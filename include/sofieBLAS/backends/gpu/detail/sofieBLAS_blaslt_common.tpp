@@ -495,7 +495,11 @@ public:
 
   // fp16 GEMMs: A and B in half precision (__half), summed and scaled in
   // float: C = epilogue(alpha * op(A) * op(B) + beta * C + bias), with a bias
-  // of one value per row of C (null when the epilogue adds none).
+  // of one value per row of C (null when the epilogue adds none). The
+  // overloads with a separate read-only C and an output D compute
+  // D = epilogue(alpha * op(A) * op(B) + beta * C + bias), C and D of the same
+  // type and layout (a residual added in the epilogue, without copying it to D
+  // first).
   // matmulFp16Fp16 writes a half-precision C with a half-precision bias,
   // rounded to half only at the end; matmulFp16Fp32 a float C with a float
   // bias. A configuration the vendor library has no kernel for, and every
@@ -516,9 +520,31 @@ public:
                              const __half *A, const __half *B, float beta,
                              const __half *bias, __half *C,
                              Epilogue epilogue = Epilogue::Default) {
-    executeFp16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C, 0,
+    executeFp16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias,
+                static_cast<decltype(C)>(nullptr), C, 0, 1, epilogue);
+  }
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void matmulFp16Fp16(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             TA const &A, TB const &B, float beta, TBias &bias,
+                             TC const &C, TD &D,
+                             Epilogue epilogue = Epilogue::Default) {
+    matmulFp16Fp16(transa, transb, m, n, k, alpha, alpaka::getPtrNative(A),
+                   alpaka::getPtrNative(B), beta, alpaka::getPtrNative(bias),
+                   alpaka::getPtrNative(C), alpaka::getPtrNative(D), epilogue);
+  }
+
+  inline void matmulFp16Fp16(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             const __half *A, const __half *B, float beta,
+                             const __half *bias, const __half *C, __half *D,
+                             Epilogue epilogue = Epilogue::Default) {
+    executeFp16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C, D, 0,
                 1, epilogue);
   }
+
 
   template <typename TA, typename TB, typename TBias, typename TC,
             typename = std::enable_if_t<!std::is_pointer_v<TC>>>
@@ -536,9 +562,31 @@ public:
                              const __half *A, const __half *B, float beta,
                              const float *bias, float *C,
                              Epilogue epilogue = Epilogue::Default) {
-    executeFp16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C, 0,
+    executeFp16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias,
+                static_cast<decltype(C)>(nullptr), C, 0, 1, epilogue);
+  }
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void matmulFp16Fp32(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             TA const &A, TB const &B, float beta, TBias &bias,
+                             TC const &C, TD &D,
+                             Epilogue epilogue = Epilogue::Default) {
+    matmulFp16Fp32(transa, transb, m, n, k, alpha, alpaka::getPtrNative(A),
+                   alpaka::getPtrNative(B), beta, alpaka::getPtrNative(bias),
+                   alpaka::getPtrNative(C), alpaka::getPtrNative(D), epilogue);
+  }
+
+  inline void matmulFp16Fp32(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             const __half *A, const __half *B, float beta,
+                             const float *bias, const float *C, float *D,
+                             Epilogue epilogue = Epilogue::Default) {
+    executeFp16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C, D, 0,
                 1, epilogue);
   }
+
 
   // Strided-batched fp16 GEMMs: for every batch b in [0, batchCount),
   // C_b = epilogue(alpha * op(A_b) * op(B_b) + beta * C_b + bias) with
@@ -565,8 +613,34 @@ public:
       long long strideC, int batchCount,
       Epilogue epilogue = Epilogue::Default) {
     executeFp16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
-                bias, C, strideC, batchCount, epilogue);
+                bias, static_cast<decltype(C)>(nullptr), C, strideC, batchCount,
+                epilogue);
   }
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void matmulFp16Fp16StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, TA const &A, long long strideA, TB const &B,
+      long long strideB, float beta, TBias &bias, TC const &C, TD &D,
+      long long strideC, int batchCount, Epilogue epilogue = Epilogue::Default) {
+    matmulFp16Fp16StridedBatched(
+        transa, transb, m, n, k, alpha, alpaka::getPtrNative(A), strideA,
+        alpaka::getPtrNative(B), strideB, beta, alpaka::getPtrNative(bias),
+        alpaka::getPtrNative(C), alpaka::getPtrNative(D), strideC, batchCount,
+        epilogue);
+  }
+
+  inline void matmulFp16Fp16StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, const __half *A, long long strideA, const __half *B,
+      long long strideB, float beta, const __half *bias, const __half *C, __half *D,
+      long long strideC, int batchCount,
+      Epilogue epilogue = Epilogue::Default) {
+    executeFp16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, C, D, strideC, batchCount, epilogue);
+  }
+
 
   template <typename TA, typename TB, typename TBias, typename TC,
             typename = std::enable_if_t<!std::is_pointer_v<TC>>>
@@ -588,8 +662,34 @@ public:
       long long strideC, int batchCount,
       Epilogue epilogue = Epilogue::Default) {
     executeFp16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
-                bias, C, strideC, batchCount, epilogue);
+                bias, static_cast<decltype(C)>(nullptr), C, strideC, batchCount,
+                epilogue);
   }
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void matmulFp16Fp32StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, TA const &A, long long strideA, TB const &B,
+      long long strideB, float beta, TBias &bias, TC const &C, TD &D,
+      long long strideC, int batchCount, Epilogue epilogue = Epilogue::Default) {
+    matmulFp16Fp32StridedBatched(
+        transa, transb, m, n, k, alpha, alpaka::getPtrNative(A), strideA,
+        alpaka::getPtrNative(B), strideB, beta, alpaka::getPtrNative(bias),
+        alpaka::getPtrNative(C), alpaka::getPtrNative(D), strideC, batchCount,
+        epilogue);
+  }
+
+  inline void matmulFp16Fp32StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, const __half *A, long long strideA, const __half *B,
+      long long strideB, float beta, const float *bias, const float *C, float *D,
+      long long strideC, int batchCount,
+      Epilogue epilogue = Epilogue::Default) {
+    executeFp16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, C, D, strideC, batchCount, epilogue);
+  }
+
 
   // fp8 GEMMs: A and B in FP8 E4M3, each with its own scale (a device pointer
   // to one float), summed and scaled in float, with beta 0. The bias, for the

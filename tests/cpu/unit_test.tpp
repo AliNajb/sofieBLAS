@@ -844,6 +844,31 @@ static void runCpuFp16Tests() {
                      M * N * BATCH,
                      "cpu::matmulFp16Fp16StridedBatched rounded once" + tag,
                      0.f, 0.f);
+
+          // a separate read-only C: the result goes to D, C keeps its values
+          const auto inF = C0;
+          std::vector<float> outF(M * N * BATCH, 7.f);
+          blas.matmulFp16Fp32StridedBatched('T', 'N', M, N, K, 1.f, hA.data(),
+                                            strideA, hB.data(), strideB, beta,
+                                            bias.data(), inF.data(),
+                                            outF.data(), M * N, BATCH, epi);
+          checkClose(outF.data(), ref.data(), M * N * BATCH,
+                     "cpu::matmulFp16Fp32StridedBatched separate C" + tag, 0.f,
+                     0.f);
+
+          const auto inH = toHalf(C0);
+          auto outH = toHalf(std::vector<float>(M * N * BATCH, 7.f));
+          blas.matmulFp16Fp16StridedBatched('T', 'N', M, N, K, 1.f, hA.data(),
+                                            strideA, hB.data(), strideB, beta,
+                                            hBias.data(), inH.data(),
+                                            outH.data(), M * N, BATCH, epi);
+          checkClose(fromHalf(outH).data(), fromHalf(toHalf(ref)).data(),
+                     M * N * BATCH,
+                     "cpu::matmulFp16Fp16StridedBatched separate C" + tag, 0.f,
+                     0.f);
+          checkClose(fromHalf(inH).data(), C0.data(), M * N * BATCH,
+                     "cpu::matmulFp16Fp16StridedBatched C unchanged" + tag, 0.f,
+                     0.f);
         }
   }
 }

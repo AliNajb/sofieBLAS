@@ -513,6 +513,117 @@ public:
                      epilogue);
   }
 
+  // fp16 GEMMs with a separate read-only C and an output D, as on the GPU
+  // backends: D = epilogue(alpha * op(A) * op(B) + beta * C + bias), C and D of
+  // the same type and layout (one stride for both when batched)
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void matmulFp16Fp32(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             TA const &A, TB const &B, float beta, TBias &bias,
+                             TC const &C, TD &D,
+                             Epilogue epilogue = Epilogue::Default) {
+    matmulFp16Fp32(transa, transb, m, n, k, alpha, alpaka::getPtrNative(A),
+                   alpaka::getPtrNative(B), beta, alpaka::getPtrNative(bias),
+                   alpaka::getPtrNative(C), alpaka::getPtrNative(D), epilogue);
+  }
+
+  inline void matmulFp16Fp32(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             const Fp16 *A, const Fp16 *B, float beta,
+                             const float *bias, const float *C, float *D,
+                             Epilogue epilogue = Epilogue::Default) {
+    if (beta != 0.f && C != D)
+      std::copy(C, C + static_cast<std::size_t>(m) * n, D);
+    matmulFp16Fp32(transa, transb, m, n, k, alpha, A, B, beta, bias, D,
+                   epilogue);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void matmulFp16Fp16(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             TA const &A, TB const &B, float beta, TBias &bias,
+                             TC const &C, TD &D,
+                             Epilogue epilogue = Epilogue::Default) {
+    matmulFp16Fp16(transa, transb, m, n, k, alpha, alpaka::getPtrNative(A),
+                   alpaka::getPtrNative(B), beta, alpaka::getPtrNative(bias),
+                   alpaka::getPtrNative(C), alpaka::getPtrNative(D), epilogue);
+  }
+
+  inline void matmulFp16Fp16(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             const Fp16 *A, const Fp16 *B, float beta,
+                             const Fp16 *bias, const Fp16 *C, Fp16 *D,
+                             Epilogue epilogue = Epilogue::Default) {
+    if (beta != 0.f && C != D)
+      std::copy(C, C + static_cast<std::size_t>(m) * n, D);
+    matmulFp16Fp16(transa, transb, m, n, k, alpha, A, B, beta, bias, D,
+                   epilogue);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void matmulFp16Fp32StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, TA const &A, long long strideA, TB const &B,
+      long long strideB, float beta, TBias &bias, TC const &C, TD &D,
+      long long strideC, int batchCount,
+      Epilogue epilogue = Epilogue::Default) {
+    matmulFp16Fp32StridedBatched(
+        transa, transb, m, n, k, alpha, alpaka::getPtrNative(A), strideA,
+        alpaka::getPtrNative(B), strideB, beta, alpaka::getPtrNative(bias),
+        alpaka::getPtrNative(C), alpaka::getPtrNative(D), strideC, batchCount,
+        epilogue);
+  }
+
+  inline void matmulFp16Fp32StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, const Fp16 *A, long long strideA, const Fp16 *B,
+      long long strideB, float beta, const float *bias, const float *C,
+      float *D, long long strideC, int batchCount,
+      Epilogue epilogue = Epilogue::Default) {
+    if (batchCount < 1)
+      throw std::invalid_argument("sofieBLAS: batchCount must be positive.");
+    for (int batchIdx = 0; batchIdx < batchCount; ++batchIdx)
+      matmulFp16Fp32(transa, transb, m, n, k, alpha, A + batchIdx * strideA,
+                     B + batchIdx * strideB, beta, bias, C + batchIdx * strideC,
+                     D + batchIdx * strideC, epilogue);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void matmulFp16Fp16StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, TA const &A, long long strideA, TB const &B,
+      long long strideB, float beta, TBias &bias, TC const &C, TD &D,
+      long long strideC, int batchCount,
+      Epilogue epilogue = Epilogue::Default) {
+    matmulFp16Fp16StridedBatched(
+        transa, transb, m, n, k, alpha, alpaka::getPtrNative(A), strideA,
+        alpaka::getPtrNative(B), strideB, beta, alpaka::getPtrNative(bias),
+        alpaka::getPtrNative(C), alpaka::getPtrNative(D), strideC, batchCount,
+        epilogue);
+  }
+
+  inline void matmulFp16Fp16StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, const Fp16 *A, long long strideA, const Fp16 *B,
+      long long strideB, float beta, const Fp16 *bias, const Fp16 *C, Fp16 *D,
+      long long strideC, int batchCount,
+      Epilogue epilogue = Epilogue::Default) {
+    if (batchCount < 1)
+      throw std::invalid_argument("sofieBLAS: batchCount must be positive.");
+    for (int batchIdx = 0; batchIdx < batchCount; ++batchIdx)
+      matmulFp16Fp16(transa, transb, m, n, k, alpha, A + batchIdx * strideA,
+                     B + batchIdx * strideB, beta, bias, C + batchIdx * strideC,
+                     D + batchIdx * strideC, epilogue);
+  }
+
   // Strided-batched matmulFp8Fp32: X_b = X + b * strideX (strides in elements,
   // dense matrices, 0 shares the matrix); scales and bias shared by the
   // batches

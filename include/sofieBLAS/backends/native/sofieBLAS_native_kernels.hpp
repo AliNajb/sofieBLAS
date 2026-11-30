@@ -24,6 +24,9 @@ template <typename TBias> struct EpilogueParams {
   // beta * C is added before the bias; only the fp16 GEMMs set it (the
   // quantized GEMMs have beta 0), and C is then read before it is written
   float beta = 0.f;
+  // The C that beta reads, when it is not the output: same type, layout and
+  // batch stride as the output. Null reads the output itself.
+  const void *inputC = nullptr;
   const float *alphaVector = nullptr;
   const float *scaleA = nullptr;
   const float *scaleB = nullptr;
@@ -107,9 +110,13 @@ struct EpilogueKernel {
     for (auto col : alpaka::uniformElementsAlongY(accelerator, totalColumns)) {
       const std::size_t batchIdx = col / n;
       const TSum *sumColumn = sumMatrix + col * m;
-      TOut *outputColumn = output +
-                           static_cast<long long>(batchIdx) * strideOut +
-                           (col - batchIdx * n) * m;
+      const long long columnOffset =
+          static_cast<long long>(batchIdx) * strideOut +
+          static_cast<long long>((col - batchIdx * n) * m);
+      TOut *outputColumn = output + columnOffset;
+      const TOut *inputColumn =
+          (params.inputC ? static_cast<const TOut *>(params.inputC) : output) +
+          columnOffset;
       for (auto quadIdx : alpaka::uniformElementsAlongX(accelerator, quads)) {
         const std::size_t firstRow = quadIdx * 4;
         Packed<TSum, 4> inputQuad;
@@ -127,7 +134,7 @@ struct EpilogueKernel {
               firstRow + quadPosition < m ? firstRow + quadPosition : m - 1;
           resultQuad.values[quadPosition] = applyEpilogue<TOut, Act>(
               accelerator, inputQuad.values[quadPosition], row, params, scale,
-              params.beta != 0.f ? convertElement<float>(outputColumn[row])
+              params.beta != 0.f ? convertElement<float>(inputColumn[row])
                                  : 0.f);
         }
         if (packed && std::is_same_v<TOut, std::int8_t>)
@@ -216,6 +223,9 @@ struct GemmKernel {
 
     const float scale = params.scale();
     TOut *output = C + static_cast<long long>(batch) * strideC;
+    const TOut *input =
+        (params.inputC ? static_cast<const TOut *>(params.inputC) : C) +
+        static_cast<long long>(batch) * strideC;
     for (std::size_t registerRow = 0; registerRow < perThread; ++registerRow)
       for (std::size_t registerColumn = 0; registerColumn < perThread;
            ++registerColumn) {
@@ -225,7 +235,7 @@ struct GemmKernel {
           output[i + j * m] = applyEpilogue<TOut, Act>(
               accelerator, accumulators[registerRow][registerColumn], i, params,
               scale,
-              params.beta != 0.f ? convertElement<float>(output[i + j * m])
+              params.beta != 0.f ? convertElement<float>(input[i + j * m])
                                  : 0.f);
       }
   }

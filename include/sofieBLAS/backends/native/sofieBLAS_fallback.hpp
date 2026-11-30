@@ -94,7 +94,7 @@ public:
   }
 
   // fp16 A and B, a float or fp16 C; params may carry a beta, for which the
-  // epilogue reads C before writing it
+  // epilogue reads C (or params.inputC) before writing it
   template <typename TSafe, typename THalf, typename TOut, typename TBias>
   void fp16(TSafe &&safeVendor, char transa, char transb, unsigned int m,
             unsigned int n, unsigned int k, const THalf *A, long long strideA,

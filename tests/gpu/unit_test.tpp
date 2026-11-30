@@ -734,6 +734,41 @@ runGpuLowPrecisionTests(BlasOptions options = {.quantization = true}) {
               fromHalf(toHalf(ref).data(), M * N * BATCH).data(),
               M * N * BATCH,
               "matmulFp16Fp16StridedBatched rounded once" + tag, 0.f, 0.f);
+
+          // a separate read-only C: the result goes to D (filled with 7s, never
+          // read), and C keeps its values
+          auto dInF = upload(C0);
+          auto dOutF = upload(std::vector<float>(M * N * BATCH, 7.f));
+          blas.matmulFp16Fp32StridedBatched('T', 'N', M, N, K, 1.f, dA,
+                                            strideA, dB, strideB, beta, dBiasF,
+                                            dInF, dOutF, M * N, BATCH, epi);
+          checkClose(download(dOutF, M * N * BATCH).data(), ref.data(),
+                     M * N * BATCH,
+                     "matmulFp16Fp32StridedBatched separate C" + tag, 0.f, 0.f);
+          checkClose(download(dInF, M * N * BATCH).data(), C0.data(),
+                     M * N * BATCH,
+                     "matmulFp16Fp32StridedBatched C unchanged" + tag, 0.f, 0.f);
+
+          auto dInH = upload(toHalf(C0));
+          auto dOutH = upload(toHalf(std::vector<float>(M * N * BATCH, 7.f)));
+          blas.matmulFp16Fp16StridedBatched(
+              'T', 'N', M, N, K, 1.f, alpaka::getPtrNative(dA), strideA,
+              alpaka::getPtrNative(dB), strideB, beta,
+              alpaka::getPtrNative(dBiasH),
+              static_cast<const __half *>(alpaka::getPtrNative(dInH)),
+              alpaka::getPtrNative(dOutH), M * N, BATCH, epi);
+          checkClose(
+              fromHalf(download(dOutH, M * N * BATCH).data(), M * N * BATCH)
+                  .data(),
+              fromHalf(toHalf(ref).data(), M * N * BATCH).data(),
+              M * N * BATCH,
+              "matmulFp16Fp16StridedBatched separate C rounded once" + tag, 0.f,
+              0.f);
+          checkClose(
+              fromHalf(download(dInH, M * N * BATCH).data(), M * N * BATCH)
+                  .data(),
+              C0.data(), M * N * BATCH,
+              "matmulFp16Fp16StridedBatched C unchanged" + tag, 0.f, 0.f);
         }
 
     // the single call on the same data: one rounding to half after bias and
@@ -747,6 +782,24 @@ runGpuLowPrecisionTests(BlasOptions options = {.quantization = true}) {
     checkClose(fromHalf(download(dCH, M * N).data(), M * N).data(),
                fromHalf(toHalf(ref).data(), M * N).data(), M * N,
                "matmulFp16Fp16 relu bias rounded once", 0.f, 0.f);
+
+    // a residual: D = relu(A.B + C + bias) from a separate C, rounded once
+    {
+      std::vector<float> residual(C0.begin(), C0.begin() + M * N);
+      std::vector<float> refResidual = residual;
+      refEpilogue(refResidual.data(), A.data(), B.data(), bias.data(), M, N, K,
+                  1.f, 1.f, true, false, Epilogue::ReluBias);
+      auto dIn = upload(toHalf(residual));
+      auto dOut = upload(toHalf(std::vector<float>(M * N, 7.f)));
+      blas.matmulFp16Fp16('T', 'N', M, N, K, 1.f, dA, dB, 1.f, dBiasH, dIn,
+                          dOut, Epilogue::ReluBias);
+      checkClose(fromHalf(download(dOut, M * N).data(), M * N).data(),
+                 fromHalf(toHalf(refResidual).data(), M * N).data(), M * N,
+                 "matmulFp16Fp16 separate C residual rounded once", 0.f, 0.f);
+      checkClose(fromHalf(download(dIn, M * N).data(), M * N).data(),
+                 residual.data(), M * N, "matmulFp16Fp16 C unchanged", 0.f,
+                 0.f);
+    }
 
     // a bias epilogue without a bias is an error, not a null dereference
     bool threw = false;

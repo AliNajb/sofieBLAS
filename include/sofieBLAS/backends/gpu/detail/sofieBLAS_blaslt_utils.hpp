@@ -953,16 +953,17 @@ protected:
   }
 
   // the shared body of the fp16 GEMMs: fp16 A and B, the sum and the scale in
-  // float, a beta, and a float or fp16 C with a bias of the same type (one
-  // value per row of C, shared by the batches). The vendor library runs it
+  // float, a beta, and a float or fp16 D with a bias of the same type (one
+  // value per row of D, shared by the batches). beta reads inputC, or D itself
+  // when inputC is null; both have D's layout. The vendor library runs it
   // when it has a kernel for the configuration, as one call or one
   // strided-batched call; otherwise, and with forceNative, the fallback does.
   template <typename TOut>
   void executeFp16(char transa, char transb, unsigned int m, unsigned int n,
                    unsigned int k, float alpha, const __half *A,
                    long long strideA, const __half *B, long long strideB,
-                   float beta, const TOut *bias, TOut *C, long long strideC,
-                   int batchCount, Epilogue epilogue) {
+                   float beta, const TOut *bias, const TOut *inputC, TOut *C,
+                   long long strideC, int batchCount, Epilogue epilogue) {
     if (batchCount < 1)
       throw std::invalid_argument("sofieBLAS: batchCount must be positive.");
     const auto apiEpilogue = toApiEpilogue(epilogue);
@@ -978,20 +979,23 @@ protected:
             Api::ComputeF32, Api::RealF32, Api::RealF16, typeD, typeD, false,
             false);
         if (setup.algo) {
-          launchMatmul(setup, &alpha, A, B, &beta, C, C, true);
+          launchMatmul(setup, &alpha, A, B, &beta, inputC ? inputC : C, C,
+                       true);
           return;
         }
       } else if (auto *batched = getOrComputeQuantBatched(
                      transa, transb, m, n, k, strideA, strideB, strideC,
                      batchCount, epilogue, Api::ComputeF32, Api::RealF32,
                      Api::RealF16, typeD, typeD, false)) {
-        executeQuantBatched(*batched, &alpha, A, B, &beta, bias, C, epilogue);
+        executeQuantBatched(*batched, &alpha, A, B, &beta, bias, C, epilogue,
+                            nullptr, nullptr, inputC);
         return;
       }
     }
     auto params = Fallback::epilogueParams(epilogue, alpha, nullptr, nullptr,
                                            nullptr, nullptr, bias);
     params.beta = beta;
+    params.inputC = inputC;
     fallback.fp16(safeVendor(), transa, transb, m, n, k, A, strideA, B, strideB,
                   C, batchCount == 1 ? static_cast<long long>(m) * n : strideC,
                   batchCount, params);
@@ -1271,7 +1275,8 @@ protected:
                            const void *A, const void *B, const void *beta,
                            const void *bias, void *C, Epilogue epilogue,
                            const float *scaleA = nullptr,
-                           const float *scaleB = nullptr) {
+                           const float *scaleB = nullptr,
+                           const void *inputC = nullptr) {
     auto &descEntry = *batchedEntry.descEntry;
     if (bias && usesBias(toApiEpilogue(epilogue))) {
       patchPtr(descEntry, Api::DescBiasPtr, &DescEntry::bias, bias);
@@ -1280,8 +1285,8 @@ protected:
     patchScales(descEntry, scaleA, scaleB, nullptr);
     SOFIEBLAS_CHECK_LT(Api::matmul(
         ltHandle, descEntry.descriptor, alpha, A, batchedEntry.layoutA, B,
-        batchedEntry.layoutB, beta, C, batchedEntry.layoutC, C,
-        batchedEntry.layoutD, &batchedEntry.heuristicResult.algo,
+        batchedEntry.layoutB, beta, inputC ? inputC : C, batchedEntry.layoutC,
+        C, batchedEntry.layoutD, &batchedEntry.heuristicResult.algo,
         deviceWorkspace, workspaceSize, stream));
   }
 };
