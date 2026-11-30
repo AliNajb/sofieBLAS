@@ -93,6 +93,28 @@ public:
                                 C, strideC, batchCount, params);
   }
 
+  // fp16 A and B, a float or fp16 C; params may carry a beta, for which the
+  // epilogue reads C before writing it
+  template <typename TSafe, typename THalf, typename TOut, typename TBias>
+  void fp16(TSafe &&safeVendor, char transa, char transb, unsigned int m,
+            unsigned int n, unsigned int k, const THalf *A, long long strideA,
+            const THalf *B, long long strideB, TOut *C, long long strideC,
+            int batchCount, EpilogueParams<TBias> const &params) {
+    if (safeVendor.fp16Fp32Available()) {
+      const long long outputElementCount = static_cast<long long>(m) * n;
+      auto *sumBuffer = static_cast<float *>(
+          native.scratch(static_cast<std::size_t>(outputElementCount) *
+                         batchCount * sizeof(float)));
+      if (safeVendor.fp16Fp32(transa, transb, m, n, k, A, strideA, B, strideB,
+                              sumBuffer, outputElementCount, batchCount)) {
+        native.epilogue(sumBuffer, C, m, n, batchCount, strideC, params);
+        return;
+      }
+    }
+    native.template gemm<float>(transa, transb, m, n, k, A, strideA, B, strideB,
+                                C, strideC, batchCount, params);
+  }
+
   Native native;
 
 private:

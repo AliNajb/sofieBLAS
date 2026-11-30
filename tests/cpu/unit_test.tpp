@@ -794,4 +794,56 @@ static void runCpuFp16Tests() {
       ++gFailures;
     }
   }
+
+  // ---- strided-batched, A shared and B per batch, then the reverse ----
+  {
+    // the GPU test's data: exact float sums, most of them rounded to half
+    constexpr int M = 32, N = 8, K = 40, BATCH = 3;
+    std::vector<float> A(M * K * BATCH), B(K * N * BATCH), bias(M),
+        C0(M * N * BATCH);
+    for (int i = 0; i < M * K * BATCH; ++i)
+      A[i] = static_cast<float>(i * 7 % 29 - 14) / 16.f;
+    for (int i = 0; i < K * N * BATCH; ++i)
+      B[i] = static_cast<float>(i * 5 % 23 - 11) / 32.f;
+    for (int i = 0; i < M; ++i)
+      bias[i] = 0.375f * static_cast<float>(i % 9 - 4);
+    for (int i = 0; i < M * N * BATCH; ++i)
+      C0[i] = 0.5f * static_cast<float>(i % 11 - 5);
+    const auto hA = toHalf(A), hB = toHalf(B), hBias = toHalf(bias);
+
+    for (bool sharedA : {true, false})
+      for (float beta : {0.f, 1.f})
+        for (Epilogue epi :
+             {Epilogue::Default, Epilogue::Bias, Epilogue::ReluBias}) {
+          const long long strideA = sharedA ? 0 : M * K;
+          const long long strideB = sharedA ? K * N : 0;
+          const std::string tag =
+              std::string(sharedA ? " A shared" : " B shared") + " beta=" +
+              std::to_string(static_cast<int>(beta)) + " epilogue " +
+              std::to_string(static_cast<int>(epi));
+          std::vector<float> ref = C0; // beta reads C
+          for (int b = 0; b < BATCH; ++b)
+            refEpilogue(ref.data() + b * M * N, A.data() + b * strideA,
+                        B.data() + b * strideB, bias.data(), M, N, K, 1.f,
+                        beta, true, false, epi);
+
+          auto cF = C0;
+          blas.matmulFp16Fp32StridedBatched('T', 'N', M, N, K, 1.f, hA.data(),
+                                            strideA, hB.data(), strideB, beta,
+                                            bias.data(), cF.data(), M * N,
+                                            BATCH, epi);
+          checkClose(cF.data(), ref.data(), M * N * BATCH,
+                     "cpu::matmulFp16Fp32StridedBatched" + tag, 0.f, 0.f);
+
+          auto cH = toHalf(C0);
+          blas.matmulFp16Fp16StridedBatched('T', 'N', M, N, K, 1.f, hA.data(),
+                                            strideA, hB.data(), strideB, beta,
+                                            hBias.data(), cH.data(), M * N,
+                                            BATCH, epi);
+          checkClose(fromHalf(cH).data(), fromHalf(toHalf(ref)).data(),
+                     M * N * BATCH,
+                     "cpu::matmulFp16Fp16StridedBatched rounded once" + tag,
+                     0.f, 0.f);
+        }
+  }
 }

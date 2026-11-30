@@ -21,6 +21,9 @@ using ActivationTag = std::integral_constant<Activation, A>;
 
 template <typename TBias> struct EpilogueParams {
   float alpha = 1.f;
+  // beta * C is added before the bias; only the fp16 GEMMs set it (the
+  // quantized GEMMs have beta 0), and C is then read before it is written
+  float beta = 0.f;
   const float *alphaVector = nullptr;
   const float *scaleA = nullptr;
   const float *scaleB = nullptr;
@@ -38,17 +41,20 @@ template <typename TBias> struct EpilogueParams {
   }
 };
 
+// `previous` is the element of C before the call, read only for a nonzero beta
 template <typename TOut, Activation Act, typename TAcc, typename TSum,
           typename TBias>
 ALPAKA_FN_ACC TOut applyEpilogue(TAcc const &accelerator, TSum sumVal,
                                  std::size_t i,
                                  EpilogueParams<TBias> const &params,
-                                 float scale) {
+                                 float scale, float previous = 0.f) {
   if constexpr (std::is_same_v<TOut, std::int32_t>) {
     return static_cast<std::int32_t>(sumVal);
   } else {
     float value = (params.alphaVector ? params.alphaVector[i] : scale) *
                   static_cast<float>(sumVal);
+    if (params.beta != 0.f)
+      value += params.beta * previous;
     if (params.bias)
       value += static_cast<float>(params.bias[i]);
     if constexpr (Act == Activation::Relu)
@@ -116,11 +122,14 @@ struct EpilogueKernel {
                 firstRow + quadPosition < m ? sumColumn[firstRow + quadPosition]
                                             : TSum{};
         Packed<TOut, 4> resultQuad;
-        for (std::size_t quadPosition = 0; quadPosition < 4; ++quadPosition)
+        for (std::size_t quadPosition = 0; quadPosition < 4; ++quadPosition) {
+          const std::size_t row =
+              firstRow + quadPosition < m ? firstRow + quadPosition : m - 1;
           resultQuad.values[quadPosition] = applyEpilogue<TOut, Act>(
-              accelerator, inputQuad.values[quadPosition],
-              firstRow + quadPosition < m ? firstRow + quadPosition : m - 1,
-              params, scale);
+              accelerator, inputQuad.values[quadPosition], row, params, scale,
+              params.beta != 0.f ? convertElement<float>(outputColumn[row])
+                                 : 0.f);
+        }
         if (packed && std::is_same_v<TOut, std::int8_t>)
           *reinterpret_cast<Packed<TOut, 4> *>(outputColumn + firstRow) =
               resultQuad;
@@ -215,7 +224,9 @@ struct GemmKernel {
         if (i < m && j < n)
           output[i + j * m] = applyEpilogue<TOut, Act>(
               accelerator, accumulators[registerRow][registerColumn], i, params,
-              scale);
+              scale,
+              params.beta != 0.f ? convertElement<float>(output[i + j * m])
+                                 : 0.f);
       }
   }
 };

@@ -152,6 +152,7 @@ protected:
   Fallback fallback;
   BlasLtCapabilities detectedCapabilities;
   bool quantization = false;
+  bool forceNative = false;
 
   typename Api::Handle ltHandle = nullptr;
   typename Api::BlasHandle handle = nullptr;
@@ -951,6 +952,51 @@ protected:
                                                bias));
   }
 
+  // the shared body of the fp16 GEMMs: fp16 A and B, the sum and the scale in
+  // float, a beta, and a float or fp16 C with a bias of the same type (one
+  // value per row of C, shared by the batches). The vendor library runs it
+  // when it has a kernel for the configuration, as one call or one
+  // strided-batched call; otherwise, and with forceNative, the fallback does.
+  template <typename TOut>
+  void executeFp16(char transa, char transb, unsigned int m, unsigned int n,
+                   unsigned int k, float alpha, const __half *A,
+                   long long strideA, const __half *B, long long strideB,
+                   float beta, const TOut *bias, TOut *C, long long strideC,
+                   int batchCount, Epilogue epilogue) {
+    if (batchCount < 1)
+      throw std::invalid_argument("sofieBLAS: batchCount must be positive.");
+    const auto apiEpilogue = toApiEpilogue(epilogue);
+    if (usesBias(apiEpilogue) && !bias)
+      throw std::invalid_argument("sofieBLAS: bias epilogue without a bias.");
+    const auto typeD =
+        std::is_same_v<TOut, __half> ? Api::RealF16 : Api::RealF32;
+    if (!forceNative) {
+      if (batchCount == 1) {
+        const auto setup = prepareMatmul(
+            charToTranspose(transa), charToTranspose(transb), apiEpilogue, bias,
+            layoutKeyA(transa, m, k), layoutKeyB(transb, k, n), {m, n}, 0, 0,
+            Api::ComputeF32, Api::RealF32, Api::RealF16, typeD, typeD, false,
+            false);
+        if (setup.algo) {
+          launchMatmul(setup, &alpha, A, B, &beta, C, C, true);
+          return;
+        }
+      } else if (auto *batched = getOrComputeQuantBatched(
+                     transa, transb, m, n, k, strideA, strideB, strideC,
+                     batchCount, epilogue, Api::ComputeF32, Api::RealF32,
+                     Api::RealF16, typeD, typeD, false)) {
+        executeQuantBatched(*batched, &alpha, A, B, &beta, bias, C, epilogue);
+        return;
+      }
+    }
+    auto params = Fallback::epilogueParams(epilogue, alpha, nullptr, nullptr,
+                                           nullptr, nullptr, bias);
+    params.beta = beta;
+    fallback.fp16(safeVendor(), transa, transb, m, n, k, A, strideA, B, strideB,
+                  C, batchCount == 1 ? static_cast<long long>(m) * n : strideC,
+                  batchCount, params);
+  }
+
   static float applyEpilogue(float value, float bias, Epilogue epilogue) {
     if (epilogue == Epilogue::Bias || epilogue == Epilogue::ReluBias ||
         epilogue == Epilogue::GeluBias)
@@ -975,6 +1021,7 @@ protected:
       throw std::invalid_argument("sofieBLAS: BlasOptions::forceNative and "
                                   "forceVendor are mutually exclusive");
     quantization = true;
+    this->forceNative = forceNative;
     if (forceNative)
       return;
     if (forceVendor) {
@@ -1143,10 +1190,9 @@ protected:
               std::abs(static_cast<int>(actual8[element]) - expected);
           const float distanceToTie =
               std::abs(unrounded - std::floor(unrounded) - 0.5f);
-          matchesReference =
-              difference == 0 ||
-              (geluEpilogue && difference == 1 && distanceToTie > 0.f &&
-               distanceToTie <= 1e-3f);
+          matchesReference = difference == 0 ||
+                             (geluEpilogue && difference == 1 &&
+                              distanceToTie > 0.f && distanceToTie <= 1e-3f);
         }
         if (matchesReference)
           table[epilogue] = GemmMode::Vendor;

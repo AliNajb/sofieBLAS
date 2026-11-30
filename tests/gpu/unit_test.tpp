@@ -677,6 +677,95 @@ runGpuLowPrecisionTests(BlasOptions options = {.quantization = true}) {
                "matmulFp16Fp16 33x17x9 raw pointers", 1e-6f, 1e-6f);
   }
 
+  // ---- fp16: strided-batched, A shared and B per batch, then the reverse ----
+  {
+    // A in sixteenths and B in thirty-seconds: every float sum is exact, but
+    // most need more than the 11 bits of half, so the half C is compared with
+    // the exact sum rounded to half once
+    constexpr int M = 32, N = 8, K = 40, BATCH = 3;
+    std::vector<float> A(M * K * BATCH), B(K * N * BATCH), bias(M),
+        C0(M * N * BATCH);
+    for (int i = 0; i < M * K * BATCH; ++i)
+      A[i] = static_cast<float>(i * 7 % 29 - 14) / 16.f;
+    for (int i = 0; i < K * N * BATCH; ++i)
+      B[i] = static_cast<float>(i * 5 % 23 - 11) / 32.f;
+    for (int i = 0; i < M; ++i)
+      bias[i] = 0.375f * static_cast<float>(i % 9 - 4);
+    for (int i = 0; i < M * N * BATCH; ++i)
+      C0[i] = 0.5f * static_cast<float>(i % 11 - 5);
+    auto dA = upload(toHalf(A));
+    auto dB = upload(toHalf(B));
+    auto dBiasF = upload(bias);
+    auto dBiasH = upload(toHalf(bias));
+
+    for (bool sharedA : {true, false})
+      for (float beta : {0.f, 1.f})
+        for (Epilogue epi :
+             {Epilogue::Default, Epilogue::Bias, Epilogue::ReluBias}) {
+          const long long strideA = sharedA ? 0 : M * K;
+          const long long strideB = sharedA ? K * N : 0;
+          const std::string tag =
+              std::string(sharedA ? " A shared" : " B shared") + " beta=" +
+              std::to_string(static_cast<int>(beta)) + " epilogue " +
+              std::to_string(static_cast<int>(epi));
+          std::vector<float> ref = C0; // beta reads C
+          for (int b = 0; b < BATCH; ++b)
+            refEpilogue(ref.data() + b * M * N, A.data() + b * strideA,
+                        B.data() + b * strideB, bias.data(), M, N, K, 1.f,
+                        beta, true, false, epi);
+
+          auto dCF = upload(C0);
+          blas.matmulFp16Fp32StridedBatched('T', 'N', M, N, K, 1.f, dA,
+                                            strideA, dB, strideB, beta, dBiasF,
+                                            dCF, M * N, BATCH, epi);
+          checkClose(download(dCF, M * N * BATCH).data(), ref.data(),
+                     M * N * BATCH, "matmulFp16Fp32StridedBatched" + tag, 0.f,
+                     0.f);
+
+          auto dCH = upload(toHalf(C0));
+          blas.matmulFp16Fp16StridedBatched(
+              'T', 'N', M, N, K, 1.f, alpaka::getPtrNative(dA), strideA,
+              alpaka::getPtrNative(dB), strideB, beta,
+              alpaka::getPtrNative(dBiasH), alpaka::getPtrNative(dCH), M * N,
+              BATCH, epi);
+          checkClose(
+              fromHalf(download(dCH, M * N * BATCH).data(), M * N * BATCH)
+                  .data(),
+              fromHalf(toHalf(ref).data(), M * N * BATCH).data(),
+              M * N * BATCH,
+              "matmulFp16Fp16StridedBatched rounded once" + tag, 0.f, 0.f);
+        }
+
+    // the single call on the same data: one rounding to half after bias and
+    // relu, not after the sum
+    std::vector<float> ref(M * N, 0.f);
+    refEpilogue(ref.data(), A.data(), B.data(), bias.data(), M, N, K, 1.f, 0.f,
+                true, false, Epilogue::ReluBias);
+    auto dCH = upload(toHalf(std::vector<float>(M * N, 0.f)));
+    blas.matmulFp16Fp16('T', 'N', M, N, K, 1.f, dA, dB, 0.f, dBiasH, dCH,
+                        Epilogue::ReluBias);
+    checkClose(fromHalf(download(dCH, M * N).data(), M * N).data(),
+               fromHalf(toHalf(ref).data(), M * N).data(), M * N,
+               "matmulFp16Fp16 relu bias rounded once", 0.f, 0.f);
+
+    // a bias epilogue without a bias is an error, not a null dereference
+    bool threw = false;
+    try {
+      blas.matmulFp16Fp16('T', 'N', M, N, K, 1.f, alpaka::getPtrNative(dA),
+                          alpaka::getPtrNative(dB), 0.f,
+                          static_cast<const __half *>(nullptr),
+                          alpaka::getPtrNative(dCH), Epilogue::Bias);
+    } catch (const std::invalid_argument &) {
+      threw = true;
+    }
+    if (threw)
+      std::cout << "  PASS  matmulFp16Fp16 bias epilogue without a bias throws\n";
+    else {
+      std::cerr << "  FAIL [matmulFp16Fp16 bias epilogue without a bias]\n";
+      ++gFailures;
+    }
+  }
+
   // ---- int8 output: float alpha, float bias, epilogue ----
   {
     // alpha = 1/3 never lands a whole-number sum on x.5, which keeps clear of

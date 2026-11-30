@@ -453,6 +453,66 @@ public:
       C[i] = sofieblas::cpu::floatToFp16(floatResult[i]);
   }
 
+  // Strided-batched fp16 GEMMs, as on the GPU backends: for every batch b,
+  // C_b = epilogue(alpha * op(A_b) * op(B_b) + beta * C_b + bias) with
+  // X_b = X + b * strideX (strides in elements, dense matrices, 0 shares the
+  // matrix); the bias is shared by the batches
+  template <typename TA, typename TB, typename TBias, typename TC,
+            typename = std::enable_if_t<!std::is_pointer_v<TC>>>
+  inline void matmulFp16Fp32StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, TA const &A, long long strideA, TB const &B,
+      long long strideB, float beta, TBias &bias, TC &C, long long strideC,
+      int batchCount, Epilogue epilogue = Epilogue::Default) {
+    matmulFp16Fp32StridedBatched(
+        transa, transb, m, n, k, alpha, alpaka::getPtrNative(A), strideA,
+        alpaka::getPtrNative(B), strideB, beta, alpaka::getPtrNative(bias),
+        alpaka::getPtrNative(C), strideC, batchCount, epilogue);
+  }
+
+  inline void
+  matmulFp16Fp32StridedBatched(char transa, char transb, unsigned int m,
+                               unsigned int n, unsigned int k, float alpha,
+                               const Fp16 *A, long long strideA, const Fp16 *B,
+                               long long strideB, float beta, const float *bias,
+                               float *C, long long strideC, int batchCount,
+                               Epilogue epilogue = Epilogue::Default) {
+    if (batchCount < 1)
+      throw std::invalid_argument("sofieBLAS: batchCount must be positive.");
+    for (int batchIdx = 0; batchIdx < batchCount; ++batchIdx)
+      matmulFp16Fp32(transa, transb, m, n, k, alpha, A + batchIdx * strideA,
+                     B + batchIdx * strideB, beta, bias, C + batchIdx * strideC,
+                     epilogue);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC,
+            typename = std::enable_if_t<!std::is_pointer_v<TC>>>
+  inline void matmulFp16Fp16StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, TA const &A, long long strideA, TB const &B,
+      long long strideB, float beta, TBias &bias, TC &C, long long strideC,
+      int batchCount, Epilogue epilogue = Epilogue::Default) {
+    matmulFp16Fp16StridedBatched(
+        transa, transb, m, n, k, alpha, alpaka::getPtrNative(A), strideA,
+        alpaka::getPtrNative(B), strideB, beta, alpaka::getPtrNative(bias),
+        alpaka::getPtrNative(C), strideC, batchCount, epilogue);
+  }
+
+  inline void
+  matmulFp16Fp16StridedBatched(char transa, char transb, unsigned int m,
+                               unsigned int n, unsigned int k, float alpha,
+                               const Fp16 *A, long long strideA, const Fp16 *B,
+                               long long strideB, float beta, const Fp16 *bias,
+                               Fp16 *C, long long strideC, int batchCount,
+                               Epilogue epilogue = Epilogue::Default) {
+    if (batchCount < 1)
+      throw std::invalid_argument("sofieBLAS: batchCount must be positive.");
+    for (int batchIdx = 0; batchIdx < batchCount; ++batchIdx)
+      matmulFp16Fp16(transa, transb, m, n, k, alpha, A + batchIdx * strideA,
+                     B + batchIdx * strideB, beta, bias, C + batchIdx * strideC,
+                     epilogue);
+  }
+
   // Strided-batched matmulFp8Fp32: X_b = X + b * strideX (strides in elements,
   // dense matrices, 0 shares the matrix); scales and bias shared by the
   // batches
