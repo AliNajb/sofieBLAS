@@ -21,8 +21,9 @@ using ActivationTag = std::integral_constant<Activation, A>;
 
 template <typename TBias> struct EpilogueParams {
   float alpha = 1.f;
-  // beta * C is added before the bias; only the fp16 GEMMs set it (the
-  // quantized GEMMs have beta 0), and C is then read before it is written
+  // beta * C is added before the bias; the fp16 GEMMs and the int8-output
+  // GEMMs set it (the other quantized GEMMs have beta 0), and C is then read
+  // before it is written
   float beta = 0.f;
   // The C that beta reads, when it is not the output: same type, layout and
   // batch stride as the output. Null reads the output itself.

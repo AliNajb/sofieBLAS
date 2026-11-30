@@ -476,6 +476,76 @@ static void runCpuQuantizedTests() {
     }
   }
 
+  // ---- int8 output with a read-only C (a residual) and an output D ----
+  {
+    // as the GPU test: alpha in 512ths, beta = 3/8, a bias odd in 1024ths
+    constexpr int M = 8, N = 4, K = 8, BATCH = 3;
+    std::vector<int8_t> A(M * K), B(K * N * BATCH), C0(M * N * BATCH);
+    {
+      std::vector<int8_t> B0(K * N);
+      fillI8Pattern(A, B0);
+      for (int i = 0; i < K * N * BATCH; ++i)
+        B[i] = static_cast<int8_t>(i * 7 % 13 - 6);
+    }
+    for (int i = 0; i < M * N * BATCH; ++i)
+      C0[i] = static_cast<int8_t>(i * 11 % 41 - 20);
+    std::vector<float> bias(M), alphaVec(M);
+    for (int i = 0; i < M; ++i) {
+      bias[i] = static_cast<float>(i % 9 - 4) * 0.25f + 1.f / 1024.f;
+      alphaVec[i] = static_cast<float>(8 + i % 5) / 512.f;
+    }
+    const float alpha = 9.f / 512.f;
+    for (float beta : {0.f, 0.375f})
+      for (Epilogue epi : {Epilogue::Default, Epilogue::Bias,
+                           Epilogue::ReluBias, Epilogue::Relu}) {
+        const std::string tag =
+            " beta=" + std::to_string(beta).substr(0, 5) + " epilogue " +
+            std::to_string(static_cast<int>(epi));
+        std::vector<int8_t> ref(M * N * BATCH), refV(M * N);
+        std::vector<float> unrounded(M * N * BATCH), unroundedV(M * N);
+        for (int b = 0; b < BATCH; ++b)
+          refMatmulI8Out(ref.data() + b * M * N, A.data(),
+                         B.data() + b * K * N, bias.data(), M, N, K, alpha,
+                         true, false, epi, nullptr,
+                         unrounded.data() + b * M * N, beta,
+                         C0.data() + b * M * N);
+        refMatmulI8Out(refV.data(), A.data(), B.data(), bias.data(), M, N, K,
+                       alpha, true, false, epi, alphaVec.data(),
+                       unroundedV.data(), beta, C0.data());
+        auto checkC = [&](const std::vector<int8_t> &C, const std::string &name) {
+          if (C == C0)
+            std::cout << "  PASS  " << name << " C unchanged\n";
+          else {
+            std::cerr << "  FAIL [" << name << " C unchanged]\n";
+            ++gFailures;
+          }
+        };
+
+        std::vector<int8_t> C = C0, D(M * N * BATCH, int8_t{7});
+        blas.int8Matmul('T', 'N', M, N, K, alpha, A.data(), B.data(), beta,
+                        bias.data(), C.data(), D.data(), epi);
+        checkEqualI8Ties(D.data(), ref.data(), unrounded.data(), M * N,
+                         "cpu::int8Matmul separate C" + tag);
+        checkC(C, "cpu::int8Matmul separate C" + tag);
+
+        std::fill(D.begin(), D.end(), int8_t{7});
+        blas.int8MatmulVectorAlpha('T', 'N', M, N, K, alphaVec.data(), A.data(),
+                                   B.data(), beta, bias.data(), C.data(),
+                                   D.data(), epi);
+        checkEqualI8Ties(D.data(), refV.data(), unroundedV.data(), M * N,
+                         "cpu::int8MatmulVectorAlpha separate C" + tag);
+        checkC(C, "cpu::int8MatmulVectorAlpha separate C" + tag);
+
+        std::fill(D.begin(), D.end(), int8_t{7});
+        blas.int8MatmulStridedBatched('T', 'N', M, N, K, alpha, A.data(), 0,
+                                      B.data(), K * N, beta, bias.data(),
+                                      C.data(), D.data(), M * N, BATCH, epi);
+        checkEqualI8Ties(D.data(), ref.data(), unrounded.data(), M * N * BATCH,
+                         "cpu::int8MatmulStridedBatched separate C" + tag);
+        checkC(C, "cpu::int8MatmulStridedBatched separate C" + tag);
+      }
+  }
+
   // ---- fp8 conversions ----
   {
     bool pass = true;

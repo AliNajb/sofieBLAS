@@ -234,20 +234,24 @@ static void refEpilogue(float *C, const float *A, const float *B,
     }
 }
 
-// int8 output: alpha * op(A) * op(B) + bias in float, clamped at 0 by the
-// relu epilogues, rounded to the nearest integer and saturated to [-128, 127]
-// (ties to even); alphaVec, when given, holds one alpha per row of C
+// int8 output: alpha * op(A) * op(B) + beta * inputC + bias in float, clamped
+// at 0 by the relu epilogues, rounded to the nearest integer and saturated to
+// [-128, 127] (ties to even); alphaVec, when given, holds one alpha per row of
+// C, and inputC (read for a nonzero beta) has C's layout
 static void refMatmulI8Out(int8_t *C, const int8_t *A, const int8_t *B,
                            const float *bias, int m, int n, int k, float alpha,
                            bool transA, bool transB, Epilogue epilogue,
                            const float *alphaVec = nullptr,
-                           float *unrounded = nullptr) {
+                           float *unrounded = nullptr, float beta = 0.f,
+                           const int8_t *inputC = nullptr) {
   std::vector<int32_t> acc(static_cast<std::size_t>(m) * n);
   refMatmulI8(acc.data(), A, B, m, n, k, transA, transB);
   for (int j = 0; j < n; ++j)
     for (int i = 0; i < m; ++i) {
       float x =
           (alphaVec ? alphaVec[i] : alpha) * static_cast<float>(acc[j * m + i]);
+      if (beta != 0.f)
+        x += beta * static_cast<float>(inputC[j * m + i]);
       if (epilogue == Epilogue::Bias || epilogue == Epilogue::ReluBias ||
           epilogue == Epilogue::GeluBias)
         x += bias[i];

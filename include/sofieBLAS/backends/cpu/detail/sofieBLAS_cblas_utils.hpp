@@ -250,7 +250,8 @@ inline void dispatchInt8Matmul(char transa, char transb, unsigned int m,
 inline void executeInt8Out(char transa, char transb, unsigned int m,
                            unsigned int n, unsigned int k, const float *alpha,
                            bool alphaIsVector, const int8_t *A, const int8_t *B,
-                           const float *bias, int8_t *C, Epilogue epilogue) {
+                           const float *bias, int8_t *C, Epilogue epilogue,
+                           float beta = 0.0f, const int8_t *inputC = nullptr) {
   if (epilogueUsesBias(epilogue) && !bias)
     throw std::invalid_argument("sofieBLAS: bias epilogue without a bias.");
   std::vector<int32_t> accumulators(static_cast<std::size_t>(m) * n);
@@ -258,8 +259,11 @@ inline void executeInt8Out(char transa, char transb, unsigned int m,
   for (unsigned int j = 0; j < n; ++j)
     for (unsigned int i = 0; i < m; ++i) {
       const std::size_t flatIdx = static_cast<std::size_t>(j) * m + i;
-      const float scaled = static_cast<float>(accumulators[flatIdx]) *
-                           (alphaIsVector ? alpha[i] : *alpha);
+      float scaled = static_cast<float>(accumulators[flatIdx]) *
+                     (alphaIsVector ? alpha[i] : *alpha);
+      // beta * C before the bias; C is read before this element is written
+      if (beta != 0.0f)
+        scaled += beta * static_cast<float>((inputC ? inputC : C)[flatIdx]);
       float value = applyEpilogue(scaled, bias ? bias[i] : 0.0f, epilogue);
       value = std::nearbyint(value);
       value = std::min(127.0f, std::max(-128.0f, value));

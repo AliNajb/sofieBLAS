@@ -239,6 +239,31 @@ public:
                                    bias, C, epilogue);
   }
 
+  // int8-output GEMMs with a read-only int8 C and an output D of the same
+  // layout: D = epilogue(alpha * sum + beta * C + bias), rounded and
+  // saturated to int8 once, at the end
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void int8Matmul(char transa, char transb, unsigned int m,
+                         unsigned int n, unsigned int k, float alpha,
+                         TA const &A, TB const &B, float beta, TBias &bias,
+                         TC const &C, TD &D, Epilogue epilogue) {
+    int8Matmul(transa, transb, m, n, k, alpha, alpaka::getPtrNative(A),
+               alpaka::getPtrNative(B), beta, alpaka::getPtrNative(bias),
+               alpaka::getPtrNative(C), alpaka::getPtrNative(D), epilogue);
+  }
+
+  inline void int8Matmul(char transa, char transb, unsigned int m,
+                         unsigned int n, unsigned int k, float alpha,
+                         const int8_t *A, const int8_t *B, float beta,
+                         const float *bias, const int8_t *C, int8_t *D,
+                         Epilogue epilogue) {
+    requireQuantization();
+    sofieblas::cpu::executeInt8Out(transa, transb, m, n, k, &alpha, false, A, B,
+                                   bias, D, epilogue, beta, C);
+  }
+
   // as the int8-output int8Matmul, with one alpha per row of C (alphaVector
   // holds m floats)
   template <typename TAlpha, typename TA, typename TB, typename TBias,
@@ -263,6 +288,35 @@ public:
     requireQuantization();
     sofieblas::cpu::executeInt8Out(transa, transb, m, n, k, alphaVector, true,
                                    A, B, bias, C, epilogue);
+  }
+
+  // as the int8Matmul with a read-only C and an output D, with one alpha per
+  // row of D
+  template <typename TAlpha, typename TA, typename TB, typename TBias,
+            typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void int8MatmulVectorAlpha(char transa, char transb, unsigned int m,
+                                    unsigned int n, unsigned int k,
+                                    TAlpha const &alphaVector, TA const &A,
+                                    TB const &B, float beta, TBias &bias,
+                                    TC const &C, TD &D, Epilogue epilogue) {
+    int8MatmulVectorAlpha(
+        transa, transb, m, n, k, alpaka::getPtrNative(alphaVector),
+        alpaka::getPtrNative(A), alpaka::getPtrNative(B), beta,
+        alpaka::getPtrNative(bias), alpaka::getPtrNative(C),
+        alpaka::getPtrNative(D), epilogue);
+  }
+
+  inline void int8MatmulVectorAlpha(char transa, char transb, unsigned int m,
+                                    unsigned int n, unsigned int k,
+                                    const float *alphaVector, const int8_t *A,
+                                    const int8_t *B, float beta,
+                                    const float *bias, const int8_t *C,
+                                    int8_t *D, Epilogue epilogue) {
+    requireQuantization();
+    sofieblas::cpu::executeInt8Out(transa, transb, m, n, k, alphaVector, true,
+                                   A, B, bias, D, epilogue, beta, C);
   }
 
   // Strided-batched int8 GEMMs: C_b = op(A_b) * op(B_b), X_b = X + b * strideX
@@ -327,6 +381,38 @@ public:
       sofieblas::cpu::executeInt8Out(
           transa, transb, m, n, k, &alpha, false, A + batchIdx * strideA,
           B + batchIdx * strideB, bias, C + batchIdx * strideC, epilogue);
+  }
+
+  // as the int8-output int8MatmulStridedBatched, with a read-only C and an
+  // output D of the same layout and batch stride
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void int8MatmulStridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, TA const &A, long long strideA, TB const &B,
+      long long strideB, float beta, TBias &bias, TC const &C, TD &D,
+      long long strideD, int batchCount, Epilogue epilogue) {
+    int8MatmulStridedBatched(
+        transa, transb, m, n, k, alpha, alpaka::getPtrNative(A), strideA,
+        alpaka::getPtrNative(B), strideB, beta, alpaka::getPtrNative(bias),
+        alpaka::getPtrNative(C), alpaka::getPtrNative(D), strideD, batchCount,
+        epilogue);
+  }
+
+  inline void int8MatmulStridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, const int8_t *A, long long strideA, const int8_t *B,
+      long long strideB, float beta, const float *bias, const int8_t *C,
+      int8_t *D, long long strideD, int batchCount, Epilogue epilogue) {
+    requireQuantization();
+    if (batchCount < 1)
+      throw std::invalid_argument("sofieBLAS: batchCount must be positive.");
+    for (int batchIdx = 0; batchIdx < batchCount; ++batchIdx)
+      sofieblas::cpu::executeInt8Out(
+          transa, transb, m, n, k, &alpha, false, A + batchIdx * strideA,
+          B + batchIdx * strideB, bias, D + batchIdx * strideD, epilogue, beta,
+          C + batchIdx * strideD);
   }
 
   // fp8 GEMMs, as on the GPU backends: A and B in FP8 E4M3, each with its own

@@ -404,6 +404,31 @@ public:
                       epilogue);
   }
 
+  // int8-output GEMMs with a read-only int8 C and an output D of the same
+  // layout: D = epilogue(alpha * sum + beta * C + bias), rounded and
+  // saturated to int8 once, at the end (a residual added in the GEMM).
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void int8Matmul(char transa, char transb, unsigned int m,
+                         unsigned int n, unsigned int k, float alpha,
+                         TA const &A, TB const &B, float beta, TBias &bias,
+                         TC const &C, TD &D, Epilogue epilogue) {
+    int8Matmul(transa, transb, m, n, k, alpha, alpaka::getPtrNative(A),
+               alpaka::getPtrNative(B), beta, alpaka::getPtrNative(bias),
+               alpaka::getPtrNative(C), alpaka::getPtrNative(D), epilogue);
+  }
+
+  inline void int8Matmul(char transa, char transb, unsigned int m,
+                         unsigned int n, unsigned int k, float alpha,
+                         const int8_t *A, const int8_t *B, float beta,
+                         const float *bias, const int8_t *C, int8_t *D,
+                         Epilogue epilogue) {
+    requireQuantization();
+    executeInt8Int8(transa, transb, m, n, k, alpha, nullptr, A, B, bias, D,
+                    epilogue, beta, C);
+  }
+
   // int8 GEMM with one alpha per row of C: C[i, j] = epilogue(alphaVector[i]
   // * sum_p op(A)[i, p] * op(B)[p, j] + bias[i]), rounded and saturated to
   // int8 as in the int8-output int8Matmul. alphaVector is a device vector of m
@@ -431,6 +456,36 @@ public:
     requireQuantization();
     executeInt8Int8(transa, transb, m, n, k, 0.f, alphaVector, A, B, bias, C,
                       epilogue);
+  }
+
+  // as the int8Matmul with a read-only C and an output D, with one alpha per
+  // row of D
+  template <typename TAlpha, typename TA, typename TB, typename TBias,
+            typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void int8MatmulVectorAlpha(char transa, char transb, unsigned int m,
+                                    unsigned int n, unsigned int k,
+                                    TAlpha const &alphaVector, TA const &A,
+                                    TB const &B, float beta, TBias &bias,
+                                    TC const &C, TD &D, Epilogue epilogue) {
+    int8MatmulVectorAlpha(transa, transb, m, n, k,
+                          alpaka::getPtrNative(alphaVector),
+                          alpaka::getPtrNative(A), alpaka::getPtrNative(B),
+                          beta, alpaka::getPtrNative(bias),
+                          alpaka::getPtrNative(C), alpaka::getPtrNative(D),
+                          epilogue);
+  }
+
+  inline void int8MatmulVectorAlpha(char transa, char transb, unsigned int m,
+                                    unsigned int n, unsigned int k,
+                                    const float *alphaVector, const int8_t *A,
+                                    const int8_t *B, float beta,
+                                    const float *bias, const int8_t *C,
+                                    int8_t *D, Epilogue epilogue) {
+    requireQuantization();
+    executeInt8Int8(transa, transb, m, n, k, 0.f, alphaVector, A, B, bias, D,
+                    epilogue, beta, C);
   }
 
   // Strided-batched int8 GEMMs: for every batch b in [0, batchCount),
@@ -491,6 +546,34 @@ public:
     requireQuantization();
     executeInt8Int8Batched(transa, transb, m, n, k, alpha, A, strideA, B,
                              strideB, bias, C, strideC, batchCount, epilogue);
+  }
+
+  // as the int8-output int8MatmulStridedBatched, with a read-only C and an
+  // output D of the same layout and batch stride
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void int8MatmulStridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, TA const &A, long long strideA, TB const &B,
+      long long strideB, float beta, TBias &bias, TC const &C, TD &D,
+      long long strideD, int batchCount, Epilogue epilogue) {
+    int8MatmulStridedBatched(
+        transa, transb, m, n, k, alpha, alpaka::getPtrNative(A), strideA,
+        alpaka::getPtrNative(B), strideB, beta, alpaka::getPtrNative(bias),
+        alpaka::getPtrNative(C), alpaka::getPtrNative(D), strideD, batchCount,
+        epilogue);
+  }
+
+  inline void int8MatmulStridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, const int8_t *A, long long strideA, const int8_t *B,
+      long long strideB, float beta, const float *bias, const int8_t *C,
+      int8_t *D, long long strideD, int batchCount, Epilogue epilogue) {
+    requireQuantization();
+    executeInt8Int8Batched(transa, transb, m, n, k, alpha, A, strideA, B,
+                           strideB, bias, D, strideD, batchCount, epilogue,
+                           beta, C);
   }
 
   // fp16 GEMMs: A and B in half precision (__half), summed and scaled in

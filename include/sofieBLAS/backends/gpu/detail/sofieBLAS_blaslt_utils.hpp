@@ -896,10 +896,14 @@ protected:
         batchCount == 1 ? static_cast<long long>(m) * n : strideC, batchCount);
   }
 
+  // int8 A and B summed in int32, scaled in float by alpha (or one alpha per
+  // row), plus beta * C (C read from inputC, or from C itself when null) and
+  // the bias, rounded and saturated to an int8 C
   void executeInt8Int8(char transa, char transb, unsigned int m, unsigned int n,
                        unsigned int k, float alpha, const float *alphaVector,
                        const std::int8_t *A, const std::int8_t *B,
-                       const float *bias, std::int8_t *C, Epilogue epilogue) {
+                       const float *bias, std::int8_t *C, Epilogue epilogue,
+                       float beta = 0.f, const std::int8_t *inputC = nullptr) {
     const auto opA = charToTranspose(transa), opB = charToTranspose(transb);
     const auto apiEpilogue = toApiEpilogue(epilogue);
     const auto shapeA = layoutKeyA(transa, m, k);
@@ -913,18 +917,18 @@ protected:
                         0, Api::ComputeI32, Api::RealF32, Api::RealI8,
                         Api::RealI8, Api::RealF32, vector, false);
       if (setup.algo) {
-        const float beta = 0.f;
         launchMatmul(setup,
                      vector ? static_cast<const void *>(alphaVector) : &alpha,
-                     A, B, &beta, C, C, true);
+                     A, B, &beta, inputC ? inputC : C, C, true);
         return;
       }
     }
+    auto params = Fallback::epilogueParams(epilogue, alpha, alphaVector,
+                                           nullptr, nullptr, nullptr, bias);
+    params.beta = beta;
+    params.inputC = inputC;
     fallback.int8Int8(safeVendor(), transa, transb, m, n, k, A, 0, B, 0, C,
-                      static_cast<long long>(m) * n, 1,
-                      Fallback::epilogueParams(epilogue, alpha, alphaVector,
-                                               nullptr, nullptr, nullptr,
-                                               bias));
+                      static_cast<long long>(m) * n, 1, params);
   }
 
   void executeInt8Int8Batched(char transa, char transb, unsigned int m,
@@ -933,7 +937,8 @@ protected:
                               const std::int8_t *B, long long strideB,
                               const float *bias, std::int8_t *C,
                               long long strideC, int batchCount,
-                              Epilogue epilogue) {
+                              Epilogue epilogue, float beta = 0.f,
+                              const std::int8_t *inputC = nullptr) {
     if (auto *batched =
             detectedCapabilities.int8Int8[epilogue] == GemmMode::Vendor
                 ? getOrComputeQuantBatched(
@@ -941,15 +946,16 @@ protected:
                       batchCount, epilogue, Api::ComputeI32, Api::RealF32,
                       Api::RealI8, Api::RealI8, Api::RealF32, false)
                 : nullptr) {
-      const float beta = 0.f;
-      executeQuantBatched(*batched, &alpha, A, B, &beta, bias, C, epilogue);
+      executeQuantBatched(*batched, &alpha, A, B, &beta, bias, C, epilogue,
+                          nullptr, nullptr, inputC);
       return;
     }
+    auto params = Fallback::epilogueParams(epilogue, alpha, nullptr, nullptr,
+                                           nullptr, nullptr, bias);
+    params.beta = beta;
+    params.inputC = inputC;
     fallback.int8Int8(safeVendor(), transa, transb, m, n, k, A, strideA, B,
-                      strideB, C, strideC, batchCount,
-                      Fallback::epilogueParams(epilogue, alpha, nullptr,
-                                               nullptr, nullptr, nullptr,
-                                               bias));
+                      strideB, C, strideC, batchCount, params);
   }
 
   // the shared body of the fp16 GEMMs: fp16 A and B, the sum and the scale in

@@ -983,6 +983,136 @@ static void runGpuQuantizedTests(BlasOptions options = {.quantization = true}) {
   };
   constexpr int M = 32, N = 16, K = 32, BATCH = 3;
 
+  // ---- int8 output with a read-only C (a residual) and an output D ----
+  {
+    // alpha in 512ths, beta = 3/8 and integer A, B and C keep every
+    // alpha * sum + beta * C exact in float; the bias is odd in 1024ths, so no
+    // biased result lies on a tie. The bias fractions make a result rounded to
+    // int8 before the bias differ from the one rounded once, which the test
+    // checks happens on this data.
+    std::vector<int8_t> A(M * K), B(K * N * BATCH), C0(M * N * BATCH);
+    {
+      std::vector<int8_t> B0(K * N);
+      fillI8Pattern(A, B0);
+      for (int i = 0; i < K * N * BATCH; ++i)
+        B[i] = static_cast<int8_t>(i * 7 % 13 - 6);
+    }
+    for (int i = 0; i < M * N * BATCH; ++i)
+      C0[i] = static_cast<int8_t>(i * 11 % 41 - 20);
+    std::vector<float> bias(M), alphaVec(M);
+    for (int i = 0; i < M; ++i) {
+      bias[i] = static_cast<float>(i % 9 - 4) * 0.25f + 1.f / 1024.f;
+      alphaVec[i] = static_cast<float>(8 + i % 5) / 512.f;
+    }
+    const float alpha = 9.f / 512.f;
+    auto dA = upload(A);
+    auto dB = upload(B);
+    auto dC = upload(C0);
+    auto dBias = upload(bias);
+    auto dAlpha = upload(alphaVec);
+    const std::vector<int8_t> sevens(M * N * BATCH, int8_t{7});
+    int roundedBeforeBiasDiffers = 0;
+    for (float beta : {0.f, 0.375f})
+      for (Epilogue epi : {Epilogue::Default, Epilogue::Bias,
+                           Epilogue::ReluBias, Epilogue::Relu}) {
+        const std::string tag =
+            " beta=" + std::to_string(beta).substr(0, 5) + " epilogue " +
+            std::to_string(static_cast<int>(epi));
+        // batch b of the reference: B and C of batch b, A shared
+        auto reference = [&](int b, const float *alphas, std::vector<int8_t> &ref,
+                             std::vector<float> &unrounded) {
+          refMatmulI8Out(ref.data() + b * M * N, A.data(),
+                         B.data() + b * K * N, bias.data(), M, N, K, alpha,
+                         true, false, epi, alphas,
+                         unrounded.data() + b * M * N, beta,
+                         C0.data() + b * M * N);
+        };
+        auto checkCUnchanged = [&](const std::string &name) {
+          const auto after = download(dC, M * N * BATCH);
+          if (after == C0)
+            std::cout << "  PASS  " << name << " C unchanged\n";
+          else {
+            std::cerr << "  FAIL [" << name << " C unchanged]\n";
+            ++gFailures;
+          }
+        };
+        std::vector<int8_t> ref(M * N * BATCH);
+        std::vector<float> unrounded(M * N * BATCH);
+
+        // scalar alpha, alpaka buffers and raw pointers
+        reference(0, nullptr, ref, unrounded);
+        for (bool raw : {false, true}) {
+          auto dD = upload(std::vector<int8_t>(sevens.begin(),
+                                               sevens.begin() + M * N));
+          const std::string name = std::string("int8Matmul separate C") +
+                                   (raw ? " raw pointers" : "") + tag;
+          if (raw)
+            blas.int8Matmul('T', 'N', M, N, K, alpha, alpaka::getPtrNative(dA),
+                            alpaka::getPtrNative(dB), beta,
+                            alpaka::getPtrNative(dBias),
+                            static_cast<const int8_t *>(alpaka::getPtrNative(dC)),
+                            alpaka::getPtrNative(dD), epi);
+          else
+            blas.int8Matmul('T', 'N', M, N, K, alpha, dA, dB, beta, dBias, dC,
+                            dD, epi);
+          checkEqualI8Ties(download(dD, M * N).data(), ref.data(),
+                           unrounded.data(), M * N, name);
+          checkCUnchanged(name);
+        }
+        if (beta != 0.f && epi == Epilogue::Bias) {
+          // the same sums rounded to int8 before the bias is added
+          std::vector<int8_t> noBias(M * N);
+          std::vector<float> noBiasUnrounded(M * N);
+          refMatmulI8Out(noBias.data(), A.data(), B.data(), bias.data(), M, N,
+                         K, alpha, true, false, Epilogue::Default, nullptr,
+                         noBiasUnrounded.data(), beta, C0.data());
+          for (int e = 0; e < M * N; ++e) {
+            const float twice = std::min(
+                127.f, std::max(-128.f, std::nearbyint(
+                                            static_cast<float>(noBias[e]) +
+                                            bias[e % M])));
+            roundedBeforeBiasDiffers += static_cast<int>(twice) != ref[e];
+          }
+        }
+
+        // one alpha per row
+        {
+          std::vector<int8_t> refV(M * N * BATCH);
+          std::vector<float> unroundedV(M * N * BATCH);
+          reference(0, alphaVec.data(), refV, unroundedV);
+          auto dD = upload(std::vector<int8_t>(sevens.begin(),
+                                               sevens.begin() + M * N));
+          const std::string name = "int8MatmulVectorAlpha separate C" + tag;
+          blas.int8MatmulVectorAlpha('T', 'N', M, N, K, dAlpha, dA, dB, beta,
+                                     dBias, dC, dD, epi);
+          checkEqualI8Ties(download(dD, M * N).data(), refV.data(),
+                           unroundedV.data(), M * N, name);
+          checkCUnchanged(name);
+        }
+
+        // strided-batched: A shared, B, C and D per batch
+        {
+          for (int b = 0; b < BATCH; ++b)
+            reference(b, nullptr, ref, unrounded);
+          auto dD = upload(sevens);
+          const std::string name = "int8MatmulStridedBatched separate C" + tag;
+          blas.int8MatmulStridedBatched('T', 'N', M, N, K, alpha, dA, 0, dB,
+                                        K * N, beta, dBias, dC, dD, M * N,
+                                        BATCH, epi);
+          checkEqualI8Ties(download(dD, M * N * BATCH).data(), ref.data(),
+                           unrounded.data(), M * N * BATCH, name);
+          checkCUnchanged(name);
+        }
+      }
+    if (roundedBeforeBiasDiffers > 0)
+      std::cout << "  PASS  int8 separate C data tells one rounding from two ("
+                << roundedBeforeBiasDiffers << " differ)\n";
+    else {
+      std::cerr << "  FAIL [int8 separate C data tells one rounding from two]\n";
+      ++gFailures;
+    }
+  }
+
   // ---- int8 output with ties, int8 output with a per-row alpha ----
   {
     std::vector<int8_t> A(M * K), B(K * N);
