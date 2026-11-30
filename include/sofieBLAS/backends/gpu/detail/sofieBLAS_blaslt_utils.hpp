@@ -971,6 +971,9 @@ protected:
       throw std::invalid_argument("sofieBLAS: bias epilogue without a bias.");
     const auto typeD =
         std::is_same_v<TOut, __half> ? Api::RealF16 : Api::RealF32;
+    // With a half D, beta != 0 and a bias, cuBLASLt rounds alpha * sum +
+    // beta * C to half before it adds the bias; the fallback rounds once.
+    // Both are accepted (see matmulFp16Fp16).
     if (!forceNative) {
       if (batchCount == 1) {
         const auto setup = prepareMatmul(

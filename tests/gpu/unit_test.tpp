@@ -677,6 +677,75 @@ runGpuLowPrecisionTests(BlasOptions options = {.quantization = true}) {
                "matmulFp16Fp16 33x17x9 raw pointers", 1e-6f, 1e-6f);
   }
 
+  // ---- fp16: rounding where sum + C is no half number ----
+  {
+    // A in 256ths and B in sixteenths: every float sum is exact, but the sums
+    // and sum + C need up to 23 bits, so a result rounded to half before the
+    // bias differs from the one rounded once. One rounding is required,
+    // except for beta 1 with a bias on the vendor path.
+    constexpr int M = 16, N = 8, K = 16;
+    std::vector<float> A(M * K), B(K * N), bias(M), C0(M * N);
+    for (int i = 0; i < M * K; ++i)
+      A[i] = static_cast<float>((i * 7 + 5) % 11 - 5) * 0.25f +
+             static_cast<float>((i * 3) % 7 - 3) / 256.f;
+    for (int i = 0; i < K * N; ++i)
+      B[i] = static_cast<float>((i * 5 + 1) % 23 - 11) * 2.5f +
+             static_cast<float>(i % 5) / 16.f;
+    for (int i = 0; i < M; ++i)
+      bias[i] = static_cast<float>(i % 9 - 4) * 0.5f +
+                static_cast<float>((i * 5) % 7 - 3) / 32.f;
+    for (int i = 0; i < M * N; ++i)
+      C0[i] = static_cast<float>(i % 13 - 6) * 0.375f;
+    auto dA = upload(toHalf(A));
+    auto dB = upload(toHalf(B));
+    auto dBiasH = upload(toHalf(bias));
+    for (float beta : {0.f, 1.f})
+      for (Epilogue epi : {Epilogue::Default, Epilogue::Bias}) {
+        std::vector<float> ref = C0;
+        refEpilogue(ref.data(), A.data(), B.data(), bias.data(), M, N, K, 1.f,
+                    beta, true, false, epi);
+        const std::string tag = " beta=" +
+                                std::to_string(static_cast<int>(beta)) +
+                                " epilogue " +
+                                std::to_string(static_cast<int>(epi));
+        auto dCH = upload(toHalf(C0));
+        blas.matmulFp16Fp16('T', 'N', M, N, K, 1.f, dA, dB, beta, dBiasH, dCH,
+                            epi);
+        const auto got = fromHalf(download(dCH, M * N).data(), M * N);
+        const auto once = fromHalf(toHalf(ref).data(), M * N);
+        if (beta == 0.f || epi != Epilogue::Bias || options.forceNative) {
+          checkClose(got.data(), once.data(), M * N,
+                     "matmulFp16Fp16 fine sums rounded once" + tag, 0.f, 0.f);
+          continue;
+        }
+        // sum + C rounded to half, then the bias added and rounded again
+        std::vector<float> sumC = C0;
+        refEpilogue(sumC.data(), A.data(), B.data(), bias.data(), M, N, K, 1.f,
+                    beta, true, false, Epilogue::Default);
+        sumC = fromHalf(toHalf(sumC).data(), M * N);
+        for (int j = 0; j < N; ++j)
+          for (int i = 0; i < M; ++i)
+            sumC[j * M + i] += fromHalf(toHalf({bias[i]}).data(), 1)[0];
+        const auto twice = fromHalf(toHalf(sumC).data(), M * N);
+        int bad = 0, differ = 0;
+        for (int i = 0; i < M * N; ++i) {
+          bad += got[i] != once[i] && got[i] != twice[i];
+          differ += once[i] != twice[i];
+        }
+        if (bad == 0 && differ > 0)
+          std::cout << "  PASS  matmulFp16Fp16 fine sums rounded once or C "
+                       "first"
+                    << tag << "\n";
+        else {
+          std::cerr << "  FAIL [matmulFp16Fp16 fine sums rounded once or C "
+                       "first"
+                    << tag << "] " << bad << " other, " << differ
+                    << " where the orders differ\n";
+          ++gFailures;
+        }
+      }
+  }
+
   // ---- fp16: strided-batched, A shared and B per batch, then the reverse ----
   {
     // A in sixteenths and B in thirty-seconds: every float sum is exact, but

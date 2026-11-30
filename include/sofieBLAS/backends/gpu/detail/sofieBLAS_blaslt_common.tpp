@@ -503,7 +503,9 @@ public:
   // matmulFp16Fp16 writes a half-precision C with a half-precision bias,
   // rounded to half only at the end; matmulFp16Fp32 a float C with a float
   // bias. A configuration the vendor library has no kernel for, and every
-  // call with BlasOptions::forceNative, runs on the fallback.
+  // call with BlasOptions::forceNative, runs on the fallback. With a nonzero
+  // beta and a bias epilogue, cuBLASLt rounds alpha * sum + beta * C to half
+  // before it adds the bias; the fallback rounds once.
   template <typename TA, typename TB, typename TBias, typename TC,
             typename = std::enable_if_t<!std::is_pointer_v<TC>>>
   inline void matmulFp16Fp16(char transa, char transb, unsigned int m,
