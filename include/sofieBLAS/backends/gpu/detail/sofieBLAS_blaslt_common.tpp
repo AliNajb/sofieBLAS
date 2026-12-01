@@ -3,10 +3,10 @@
 // functions of its library) and the check macros SOFIEBLAS_CHECK_LT and
 // SOFIEBLAS_CHECK_RT, then includes this file.
 
-#include "sofieBLAS/backends/gpu/detail/sofieBLAS_blaslt_utils.hpp"
+#include "sofieBLAS/backends/gpu/detail/sofieBLAS_blaslt_impl.hpp"
 
-template <class Api> class BlasLt : private BlasLtBase<Api> {
-  using Base = BlasLtBase<Api>;
+template <class Api> class BlasLt : private BlasLtImpl<Api> {
+  using Base = BlasLtImpl<Api>;
   using Base::algoCache;
   using Base::batchedStore;
   using Base::charToTranspose;
