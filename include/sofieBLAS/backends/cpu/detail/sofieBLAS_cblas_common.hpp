@@ -7,6 +7,7 @@
 
 #ifdef ALPAKA_ACC_CPU_B_SEQ_T_SEQ_ENABLED
 
+#include "sofieBLAS/backends/cpu/detail/sofieBLAS_cblas_impl.hpp"
 #include "sofieBLAS/backends/cpu/detail/sofieBLAS_cblas_utils.hpp"
 #include "sofieBLAS/core.hpp"
 #include <alpaka/alpaka.hpp>
