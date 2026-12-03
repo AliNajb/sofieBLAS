@@ -1233,6 +1233,46 @@ runGpuLowPrecisionTests(BlasOptions options = {.quantization = true}) {
                                      1.f, 2.f, 3.f, 4.f};
     checkClose(download(dBatchedOut, 8).data(), expectedBatched, 8,
                "matmulDlf16Fp32StridedBatched", 0.f, 0.f);
+
+    // The two float32 products sum to a DLF16 midpoint in each batch.
+    const std::vector<Dlf16> roundingA = {Dlf16{1.f + 0x1p-9f}, Dlf16{0.5f}};
+    const std::vector<Dlf16> roundingB = {
+        Dlf16{0.5f}, Dlf16{1.f}, Dlf16{-0.5f}, Dlf16{-1.f}};
+    auto dRoundingA = upload(roundingA);
+    auto dRoundingB = upload(roundingB);
+    auto dMidpointOut = upload(std::vector<float>(1, 0.f));
+    blas.matmulDlf16Fp32('N', 'N', 1, 1, 2, 1.f,
+                          alpaka::getPtrNative(dRoundingA),
+                          alpaka::getPtrNative(dRoundingB), 0.f,
+                          static_cast<const float *>(nullptr),
+                          alpaka::getPtrNative(dMidpointOut));
+    const float expectedMidpoint[] = {1.f + 0x1p-10f};
+    checkClose(download(dMidpointOut, 1).data(), expectedMidpoint, 1,
+               "matmulDlf16Fp32 midpoint", 0.f, 0.f);
+
+    auto dRoundedOut = upload(std::vector<Dlf16>(2, Dlf16{0.f}));
+    blas.matmulDlf16Dlf16StridedBatched(
+        'N', 'N', 1, 1, 2, 1.f, alpaka::getPtrNative(dRoundingA), 0,
+        alpaka::getPtrNative(dRoundingB), 2, 0.f,
+        static_cast<const Dlf16 *>(nullptr),
+        alpaka::getPtrNative(dRoundedOut), 1, 2);
+    constexpr std::uint16_t expectedRounded[] = {0x3e01, 0xbe01};
+    checkDlf16Bits(download(dRoundedOut, 2).data(), expectedRounded, 2,
+                   "matmulDlf16Dlf16StridedBatched midpoint");
+
+    auto dResidual = upload(std::vector<Dlf16>{Dlf16{0.5f}, Dlf16{-0.5f}});
+    auto dSeparateOut = upload(std::vector<Dlf16>(2, Dlf16{7.f}));
+    blas.matmulDlf16Dlf16StridedBatched(
+        'N', 'N', 1, 1, 2, 1.f, alpaka::getPtrNative(dRoundingA), 0,
+        alpaka::getPtrNative(dRoundingB), 2, 1.f,
+        static_cast<const Dlf16 *>(nullptr), alpaka::getPtrNative(dResidual),
+        alpaka::getPtrNative(dSeparateOut), 1, 2);
+    constexpr std::uint16_t expectedSeparate[] = {0x3f01, 0xbf01};
+    constexpr std::uint16_t expectedResidual[] = {0x3c00, 0xbc00};
+    checkDlf16Bits(download(dSeparateOut, 2).data(), expectedSeparate, 2,
+                   "matmulDlf16Dlf16StridedBatched separate C");
+    checkDlf16Bits(download(dResidual, 2).data(), expectedResidual, 2,
+                   "matmulDlf16Dlf16StridedBatched C unchanged");
   }
 
   // ---- int8 output: float alpha, float bias, epilogue ----

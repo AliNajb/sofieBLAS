@@ -160,6 +160,24 @@ static void checkClose(const float *actual, const float *expected, int n,
     ++gFailures;
 }
 
+static void checkDlf16Bits(const SofieDlf16 *actual,
+                           const std::uint16_t *expected, int n,
+                           const std::string &name) {
+  bool pass = true;
+  for (int i = 0; i < n; ++i) {
+    if (actual[i].bits != expected[i]) {
+      std::cerr << "  FAIL [" << name << "] idx=" << i << " actual=0x"
+                << std::hex << actual[i].bits << " expected=0x" << expected[i]
+                << std::dec << "\n";
+      pass = false;
+    }
+  }
+  if (pass)
+    std::cout << "  PASS  " << name << "\n";
+  else
+    ++gFailures;
+}
+
 static void fillSeq(float *M, int n, float start = 1.f, float step = 1.f) {
   for (int i = 0; i < n; ++i)
     M[i] = start + static_cast<float>(i) * step;

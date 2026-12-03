@@ -416,6 +416,38 @@ static void runCpuDlf16Tests() {
                                    1.f, 2.f, 3.f, 4.f};
   checkClose(batchedOut, expectedBatched, 8,
              "cpu::matmulDlf16Fp32StridedBatched", 0.f, 0.f);
+
+  // Each product is representable, but their sum is halfway between DLF16
+  // values. The GEMM must accumulate in float32 and round only at the output.
+  const Dlf16 roundingA[] = {Dlf16{1.f + 0x1p-9f}, Dlf16{0.5f}};
+  const Dlf16 roundingB[] = {Dlf16{0.5f}, Dlf16{1.f},
+                             Dlf16{-0.5f}, Dlf16{-1.f}};
+  const float expectedMidpoint[] = {1.f + 0x1p-10f};
+  float midpointOut[] = {0.f};
+  blas.matmulDlf16Fp32('N', 'N', 1, 1, 2, 1.f, roundingA, roundingB,
+                        0.f, static_cast<const float *>(nullptr), midpointOut);
+  checkClose(midpointOut, expectedMidpoint, 1,
+             "cpu::matmulDlf16Fp32 midpoint", 0.f, 0.f);
+
+  constexpr std::uint16_t expectedRounded[] = {0x3e01, 0xbe01};
+  Dlf16 roundedOut[2] = {};
+  blas.matmulDlf16Dlf16StridedBatched(
+      'N', 'N', 1, 1, 2, 1.f, roundingA, 0, roundingB, 2, 0.f,
+      static_cast<const Dlf16 *>(nullptr), roundedOut, 1, 2);
+  checkDlf16Bits(roundedOut, expectedRounded, 2,
+                 "cpu::matmulDlf16Dlf16StridedBatched midpoint");
+
+  const Dlf16 residual[] = {Dlf16{0.5f}, Dlf16{-0.5f}};
+  Dlf16 separateOut[] = {Dlf16{7.f}, Dlf16{7.f}};
+  blas.matmulDlf16Dlf16StridedBatched(
+      'N', 'N', 1, 1, 2, 1.f, roundingA, 0, roundingB, 2, 1.f,
+      static_cast<const Dlf16 *>(nullptr), residual, separateOut, 1, 2);
+  constexpr std::uint16_t expectedSeparate[] = {0x3f01, 0xbf01};
+  constexpr std::uint16_t expectedResidual[] = {0x3c00, 0xbc00};
+  checkDlf16Bits(separateOut, expectedSeparate, 2,
+                 "cpu::matmulDlf16Dlf16StridedBatched separate C");
+  checkDlf16Bits(residual, expectedResidual, 2,
+                 "cpu::matmulDlf16Dlf16StridedBatched C unchanged");
 }
 
 // int8-output, per-row alpha, strided-batched and fp8 GEMMs
