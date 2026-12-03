@@ -153,10 +153,10 @@ inline void executeFp8(char transa, char transb, unsigned int m, unsigned int n,
 // and the result; bias (one value per row of C) may be null when the epilogue
 // adds none.
 template <typename T16>
-inline void execute16Bit(char transa, char transb, unsigned int m,
-                         unsigned int n, unsigned int k, float alpha,
-                         const T16 *A, const T16 *B, float beta,
-                         const float *bias, float *C, Epilogue epilogue) {
+inline void executeFp16OrBf16(char transa, char transb, unsigned int m,
+                              unsigned int n, unsigned int k, float alpha,
+                              const T16 *A, const T16 *B, float beta,
+                              const float *bias, float *C, Epilogue epilogue) {
   if (epilogueUsesBias(epilogue) && !bias)
     throw std::invalid_argument("sofieBLAS: bias epilogue without a bias.");
   const std::size_t sizeA = static_cast<std::size_t>(m) * k;
@@ -186,10 +186,10 @@ inline void execute16Bit(char transa, char transb, unsigned int m,
 // the same with C and the bias in T16: the float result is rounded to nearest
 // even only at the end
 template <typename T16>
-inline void execute16BitOut(char transa, char transb, unsigned int m,
-                            unsigned int n, unsigned int k, float alpha,
-                            const T16 *A, const T16 *B, float beta,
-                            const T16 *bias, T16 *C, Epilogue epilogue) {
+inline void executeFp16OrBf16(char transa, char transb, unsigned int m,
+                              unsigned int n, unsigned int k, float alpha,
+                              const T16 *A, const T16 *B, float beta,
+                              const T16 *bias, T16 *C, Epilogue epilogue) {
   const std::size_t size = static_cast<std::size_t>(m) * n;
   std::vector<float> floatResult(size), biasFloat;
   // C is read only for the beta term
@@ -201,8 +201,9 @@ inline void execute16BitOut(char transa, char transb, unsigned int m,
     for (unsigned int i = 0; i < m; ++i)
       biasFloat[i] = toFloat(bias[i]);
   }
-  execute16Bit(transa, transb, m, n, k, alpha, A, B, beta,
-               bias ? biasFloat.data() : nullptr, floatResult.data(), epilogue);
+  executeFp16OrBf16(transa, transb, m, n, k, alpha, A, B, beta,
+                    bias ? biasFloat.data() : nullptr, floatResult.data(),
+                    epilogue);
   for (std::size_t i = 0; i < size; ++i)
     C[i] = fromFloat<T16>(floatResult[i]);
 }

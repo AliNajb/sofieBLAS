@@ -985,6 +985,14 @@ static void runCpuBf16Tests() {
       } else if (sofieblas::cpu::floatToBf16(f).bits != b)
         fail("round trip", b);
     }
+    // a float NaN with its payload only in the low half stays NaN, not
+    // infinity
+    const uint32_t lowNaNBits = 0x7F800001u;
+    float lowNaN;
+    std::memcpy(&lowNaN, &lowNaNBits, sizeof(lowNaN));
+    if (!std::isnan(
+            sofieblas::cpu::bf16ToFloat(sofieblas::cpu::floatToBf16(lowNaN))))
+      fail("NaN with a low payload", lowNaNBits);
     // between two neighbours: the midpoint (the float with the low half
     // 0x8000) goes to the even one, a little below it to the lower, a little
     // above it to the upper; past the largest number that is infinity

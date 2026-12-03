@@ -316,11 +316,12 @@ protected:
   // configuration, as one call or one strided-batched call; otherwise, and
   // with forceNative, the fallback does.
   template <typename T16, typename TOut>
-  void execute16Bit(char transa, char transb, unsigned int m, unsigned int n,
-                    unsigned int k, float alpha, const T16 *A,
-                    long long strideA, const T16 *B, long long strideB,
-                    float beta, const TOut *bias, const TOut *inputC, TOut *C,
-                    long long strideC, int batchCount, Epilogue epilogue) {
+  void executeFp16OrBf16(char transa, char transb, unsigned int m,
+                         unsigned int n, unsigned int k, float alpha,
+                         const T16 *A, long long strideA, const T16 *B,
+                         long long strideB, float beta, const TOut *bias,
+                         const TOut *inputC, TOut *C, long long strideC,
+                         int batchCount, Epilogue epilogue) {
     if (batchCount < 1)
       throw std::invalid_argument("sofieBLAS: batchCount must be positive.");
     const auto apiEpilogue = toApiEpilogue(epilogue);

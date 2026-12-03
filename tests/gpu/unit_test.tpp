@@ -1031,6 +1031,40 @@ runGpuLowPrecisionTests(BlasOptions options = {.quantization = true}) {
     auto dBiasF = upload(bias);
     auto dBiasB = upload(toBf16(bias));
 
+    // As for fp16 (see matmulFp16Fp16), with a nonzero beta and a bias the
+    // vendor library may round alpha * sum + beta * C (sumC) to bf16 before it
+    // adds the bias, and bf16 is coarse enough for this data to show it. The
+    // fallback, and the vendor path otherwise, must round only once.
+    auto checkRounding = [&](const std::vector<float> &got,
+                             const std::vector<float> &exact,
+                             const std::vector<float> &sumC, float beta,
+                             Epilogue epi, const std::string &name) {
+      const auto once = fromBf16(toBf16(exact).data(), exact.size());
+      const bool cFirstToo =
+          beta != 0.f && epi != Epilogue::Default && !options.forceNative;
+      std::vector<float> cFirst = once;
+      if (cFirstToo) {
+        cFirst = fromBf16(toBf16(sumC).data(), sumC.size());
+        for (std::size_t i = 0; i < cFirst.size(); ++i) {
+          const float value = cFirst[i] + bias[i % M];
+          cFirst[i] = epi == Epilogue::ReluBias ? std::max(value, 0.f) : value;
+        }
+        cFirst = fromBf16(toBf16(cFirst).data(), cFirst.size());
+      }
+      int bad = 0;
+      for (std::size_t i = 0; i < got.size(); ++i)
+        bad += got[i] != once[i] && got[i] != cFirst[i];
+      const std::string what =
+          name + (cFirstToo ? " rounded once or C first" : " rounded once");
+      if (bad == 0)
+        std::cout << "  PASS  " << what << "\n";
+      else {
+        std::cerr << "  FAIL [" << what << "] " << bad << " of " << got.size()
+                  << " elements\n";
+        ++gFailures;
+      }
+    };
+
     for (bool sharedA : {true, false})
       for (float beta : {0.f, 1.f})
         for (Epilogue epi :
@@ -1041,11 +1075,15 @@ runGpuLowPrecisionTests(BlasOptions options = {.quantization = true}) {
               std::string(sharedA ? " A shared" : " B shared") + " beta=" +
               std::to_string(static_cast<int>(beta)) + " epilogue " +
               std::to_string(static_cast<int>(epi));
-          std::vector<float> ref = C0; // beta reads C
-          for (int b = 0; b < BATCH; ++b)
+          std::vector<float> ref = C0, sumC = C0; // beta reads C
+          for (int b = 0; b < BATCH; ++b) {
             refEpilogue(ref.data() + b * M * N, A.data() + b * strideA,
                         B.data() + b * strideB, bias.data(), M, N, K, 1.f,
                         beta, true, false, epi);
+            refEpilogue(sumC.data() + b * M * N, A.data() + b * strideA,
+                        B.data() + b * strideB, bias.data(), M, N, K, 1.f,
+                        beta, true, false, Epilogue::Default);
+          }
 
           auto dCF = upload(C0);
           blas.matmulBf16Fp32StridedBatched('T', 'N', M, N, K, 1.f, dA,
@@ -1061,12 +1099,9 @@ runGpuLowPrecisionTests(BlasOptions options = {.quantization = true}) {
               alpaka::getPtrNative(dB), strideB, beta,
               alpaka::getPtrNative(dBiasB), alpaka::getPtrNative(dCB), M * N,
               BATCH, epi);
-          checkClose(
-              fromBf16(download(dCB, M * N * BATCH).data(), M * N * BATCH)
-                  .data(),
-              fromBf16(toBf16(ref).data(), M * N * BATCH).data(),
-              M * N * BATCH,
-              "matmulBf16Bf16StridedBatched rounded once" + tag, 0.f, 0.f);
+          checkRounding(
+              fromBf16(download(dCB, M * N * BATCH).data(), M * N * BATCH),
+              ref, sumC, beta, epi, "matmulBf16Bf16StridedBatched" + tag);
 
           // a separate read-only C: the result goes to D (filled with 7s, never
           // read), and C keeps its values
@@ -1090,13 +1125,10 @@ runGpuLowPrecisionTests(BlasOptions options = {.quantization = true}) {
               alpaka::getPtrNative(dBiasB),
               static_cast<const Bf16 *>(alpaka::getPtrNative(dInB)),
               alpaka::getPtrNative(dOutB), M * N, BATCH, epi);
-          checkClose(
-              fromBf16(download(dOutB, M * N * BATCH).data(), M * N * BATCH)
-                  .data(),
-              fromBf16(toBf16(ref).data(), M * N * BATCH).data(),
-              M * N * BATCH,
-              "matmulBf16Bf16StridedBatched separate C rounded once" + tag, 0.f,
-              0.f);
+          checkRounding(
+              fromBf16(download(dOutB, M * N * BATCH).data(), M * N * BATCH),
+              ref, sumC, beta, epi,
+              "matmulBf16Bf16StridedBatched separate C" + tag);
           checkClose(
               fromBf16(download(dInB, M * N * BATCH).data(), M * N * BATCH)
                   .data(),
@@ -1116,19 +1148,21 @@ runGpuLowPrecisionTests(BlasOptions options = {.quantization = true}) {
                fromBf16(toBf16(ref).data(), M * N).data(), M * N,
                "matmulBf16Bf16 relu bias rounded once", 0.f, 0.f);
 
-    // a residual: D = relu(A.B + C + bias) from a separate C, rounded once
+    // a residual: D = relu(A.B + C + bias) from a separate C
     {
       std::vector<float> residual(C0.begin(), C0.begin() + M * N);
-      std::vector<float> refResidual = residual;
+      std::vector<float> refResidual = residual, sumC = residual;
       refEpilogue(refResidual.data(), A.data(), B.data(), bias.data(), M, N, K,
                   1.f, 1.f, true, false, Epilogue::ReluBias);
+      refEpilogue(sumC.data(), A.data(), B.data(), bias.data(), M, N, K, 1.f,
+                  1.f, true, false, Epilogue::Default);
       auto dIn = upload(toBf16(residual));
       auto dOut = upload(toBf16(std::vector<float>(M * N, 7.f)));
       blas.matmulBf16Bf16('T', 'N', M, N, K, 1.f, dA, dB, 1.f, dBiasB, dIn,
                           dOut, Epilogue::ReluBias);
-      checkClose(fromBf16(download(dOut, M * N).data(), M * N).data(),
-                 fromBf16(toBf16(refResidual).data(), M * N).data(), M * N,
-                 "matmulBf16Bf16 separate C residual rounded once", 0.f, 0.f);
+      checkRounding(fromBf16(download(dOut, M * N).data(), M * N), refResidual,
+                    sumC, 1.f, Epilogue::ReluBias,
+                    "matmulBf16Bf16 separate C residual");
       checkClose(fromBf16(download(dIn, M * N).data(), M * N).data(),
                  residual.data(), M * N, "matmulBf16Bf16 C unchanged", 0.f,
                  0.f);
